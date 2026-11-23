@@ -33,6 +33,9 @@ public sealed class CamusSessionService : IAsyncDisposable
     /// <summary>Credentials sent over plaintext where the server requires TLS.</summary>
     public const string TlsRequiredCode = "CADB0519";
 
+    /// <summary>The outcome of a COMMIT or ROLLBACK is not known. Send the same statement again on the same transaction.</summary>
+    public const string FinalizeUnresolvedCode = "CADB0509";
+
     /// <summary>The node has no <c>kahuna.backup_dir</c>, so the whole backup surface is unavailable.</summary>
     public const string BackupNotConfiguredCode = "CADB0700";
 
@@ -302,6 +305,22 @@ public sealed class CamusSessionService : IAsyncDisposable
     /// <summary>The number of statements that ran with success in the open transaction.</summary>
     public int TransactionStatements { get; private set; }
 
+    /// <summary>
+    /// The value of the cluster setting <c>transactional_ddl_enabled</c> when the open transaction
+    /// started. When it is on, schema DDL in the transaction commits and rolls back with the
+    /// transaction. When it is off, CamusDB commits each schema DDL statement at once. Null when the
+    /// console could not read the setting: <c>SHOW VARIABLES</c> needs a superuser, and an older
+    /// server does not know the setting.
+    /// </summary>
+    public bool? TransactionalDdl { get; private set; }
+
+    /// <summary>
+    /// True when a statement of the open transaction changed the schema. When the transaction ends,
+    /// the schema tree must load again: with transactional DDL, the change becomes visible to other
+    /// sessions at <c>COMMIT</c>, and a <c>ROLLBACK</c> removes it.
+    /// </summary>
+    public bool TransactionChangedSchema { get; private set; }
+
     /// <summary>The open transaction, or null. Statements that run in it hold <see cref="TransactionGate"/>.</summary>
     internal CamusTransaction? Transaction => _transaction;
 
@@ -315,50 +334,151 @@ public sealed class CamusSessionService : IAsyncDisposable
             throw new InvalidOperationException(
                 $"A transaction is already open in database '{TransactionDatabase}'. Commit it or roll it back first.");
 
+        bool? transactionalDdl = await ReadTransactionalDdlAsync(cancellationToken).ConfigureAwait(false);
         CamusTransaction transaction = await GetConnection().BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         _transaction = transaction;
         TransactionDatabase = Database;
         TransactionStartedAt = DateTimeOffset.Now;
         TransactionStatements = 0;
+        TransactionalDdl = transactionalDdl;
+        TransactionChangedSchema = false;
+        UnresolvedFinalize = null;
         TransactionChanged?.Invoke();
     }
 
     /// <summary>
-    /// Commits the open transaction. The transaction is closed also when the commit fails: the server
-    /// rolls back a transaction whose commit it refuses.
+    /// Reads <c>transactional_ddl_enabled</c> from this node with <c>SHOW VARIABLES</c>. The value
+    /// merges the cluster setting over the node's file configuration. Null when the session is not a
+    /// superuser, when the server does not know the setting, or when the read fails. The read has a
+    /// short limit, because BEGIN waits for it.
     /// </summary>
-    internal async Task CommitTransactionAsync()
+    private async Task<bool?> ReadTransactionalDdlAsync(CancellationToken cancellationToken)
     {
-        CamusTransaction transaction = TakeTransaction()
+        if (!HasAdminAccess)
+            return null;
+
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+
+        try
+        {
+            await using CamusCommand command =
+                GetConnection().CreateCamusCommand("SHOW VARIABLES LIKE 'transactional_ddl_enabled'");
+            await using CamusDataReader reader =
+                await command.ExecuteReaderAsync(limit.Token).ConfigureAwait(false);
+
+            int nameOrdinal = -1;
+            int valueOrdinal = -1;
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                string field = reader.GetName(i);
+                if (string.Equals(field, "variable", StringComparison.OrdinalIgnoreCase))
+                    nameOrdinal = i;
+                else if (string.Equals(field, "value", StringComparison.OrdinalIgnoreCase))
+                    valueOrdinal = i;
+            }
+
+            if (nameOrdinal < 0 || valueOrdinal < 0)
+                return null;
+
+            while (await reader.ReadAsync(limit.Token).ConfigureAwait(false))
+            {
+                if (!string.Equals(Convert.ToString(reader.GetValue(nameOrdinal)), "transactional_ddl_enabled", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                return Convert.ToString(reader.GetValue(valueOrdinal))?.Trim().ToLowerInvariant() switch
+                {
+                    "true" or "on" or "1" => true,
+                    "false" or "off" or "0" => false,
+                    _ => null,
+                };
+            }
+
+            return null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (CamusException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Records that a statement of the open transaction changed the schema.</summary>
+    internal void MarkTransactionSchemaChange()
+    {
+        if (_transaction is not null)
+            TransactionChangedSchema = true;
+    }
+
+    /// <summary>
+    /// The finalize statement, <c>COMMIT</c> or <c>ROLLBACK</c>, whose outcome is not known, or null.
+    /// The driver retries a finalize that fails with <c>CADB0509</c> on the same transaction, and it
+    /// gives up after a limit. The server then keeps the transaction, and the write can already be
+    /// committed. So the session keeps the transaction open, and only the same finalize can run in it.
+    /// </summary>
+    public string? UnresolvedFinalize { get; private set; }
+
+    /// <summary>
+    /// Commits the open transaction. The transaction is closed also when the commit fails: the server
+    /// rolls back a transaction whose commit it refuses. A commit that fails with <c>CADB0509</c> keeps
+    /// the transaction open (<see cref="UnresolvedFinalize"/>).
+    /// </summary>
+    /// <returns>The commit timestamp, or null when the server sent none (a transaction that wrote nothing).</returns>
+    internal async Task<CamusHlcTimestamp?> CommitTransactionAsync()
+    {
+        CamusTransaction transaction = _transaction
             ?? throw new InvalidOperationException("No transaction is open, so there is nothing to commit.");
 
         // No cancellation: a commit that the client stops halfway has an unknown outcome, and it can
         // leave locks on the server until their lease expires.
-        try
-        {
-            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        finally
-        {
-            await DisposeTransactionAsync(transaction).ConfigureAwait(false);
-        }
+        await FinalizeAsync(transaction, "COMMIT", t => t.CommitAsync(CancellationToken.None)).ConfigureAwait(false);
+        return transaction.CommitTimestamp;
     }
 
-    /// <summary>Rolls back the open transaction. The transaction is closed also when the rollback fails.</summary>
-    internal async Task RollbackTransactionAsync()
+    /// <summary>
+    /// Rolls back the open transaction. The transaction is closed also when the rollback fails, except
+    /// for <c>CADB0509</c> (<see cref="UnresolvedFinalize"/>).
+    /// </summary>
+    internal Task RollbackTransactionAsync()
     {
-        CamusTransaction transaction = TakeTransaction()
+        CamusTransaction transaction = _transaction
             ?? throw new InvalidOperationException("No transaction is open, so there is nothing to roll back.");
 
+        return FinalizeAsync(transaction, "ROLLBACK", t => t.RollbackAsync(CancellationToken.None));
+    }
+
+    private async Task FinalizeAsync(CamusTransaction transaction, string statement, Func<CamusTransaction, Task> finalize)
+    {
         try
         {
-            await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            await finalize(transaction).ConfigureAwait(false);
         }
-        finally
+        catch (CamusException ex) when (ex.Code == FinalizeUnresolvedCode && ReferenceEquals(_transaction, transaction))
         {
-            await DisposeTransactionAsync(transaction).ConfigureAwait(false);
+            UnresolvedFinalize = statement;
+            TransactionChanged?.Invoke();
+            throw;
         }
+        catch
+        {
+            await CloseTransactionAsync(transaction).ConfigureAwait(false);
+            throw;
+        }
+
+        await CloseTransactionAsync(transaction).ConfigureAwait(false);
+    }
+
+    /// <summary>Stops holding <paramref name="transaction"/> and disposes it.</summary>
+    private async Task CloseTransactionAsync(CamusTransaction transaction)
+    {
+        if (ReferenceEquals(_transaction, transaction))
+            TakeTransaction();
+
+        await DisposeTransactionAsync(transaction).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -411,6 +531,9 @@ public sealed class CamusSessionService : IAsyncDisposable
         TransactionDatabase = null;
         TransactionStartedAt = null;
         TransactionStatements = 0;
+        TransactionalDdl = null;
+        TransactionChangedSchema = false;
+        UnresolvedFinalize = null;
         TransactionChanged?.Invoke();
         return transaction;
     }

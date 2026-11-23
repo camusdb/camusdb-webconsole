@@ -49,10 +49,12 @@ public sealed class QueryExecutionService
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly CamusSessionService _session;
+    private readonly SchemaChangeNotifier _schemaChanges;
 
-    public QueryExecutionService(CamusSessionService session)
+    public QueryExecutionService(CamusSessionService session, SchemaChangeNotifier schemaChanges)
     {
         _session = session;
+        _schemaChanges = schemaChanges;
     }
 
     public Task<QueryResultModel> ExecuteAsync(string sql, CancellationToken cancellationToken = default) =>
@@ -159,6 +161,9 @@ public sealed class QueryExecutionService
             if (_session.Transaction is not { } transaction)
                 return await run(null).ConfigureAwait(false);
 
+            if (_session.UnresolvedFinalize is { } unresolved)
+                return QueryResultModel.Failure(UnresolvedFinalizeMessage(unresolved), null, total.Elapsed);
+
             if (sql is not null && TransactionRefusal(sql) is { } refusal)
                 return QueryResultModel.Failure(refusal + " The transaction is still open.", null, total.Elapsed);
 
@@ -166,10 +171,21 @@ public sealed class QueryExecutionService
             if (result.Success)
             {
                 _session.CountTransactionStatement();
+                if (sql is not null && SqlScript.SchemaEffectOf(sql) == SchemaEffect.Objects)
+                    _session.MarkTransactionSchemaChange();
+
                 return result;
             }
 
+            bool changedSchema = _session.TransactionChangedSchema;
+            string? database = _session.TransactionDatabase;
+
             await _session.DiscardTransactionAsync().ConfigureAwait(false);
+
+            // With transactional DDL, the rollback removes the schema changes of the transaction.
+            if (changedSchema)
+                NotifySchemaChange(database);
+
             return QueryResultModel.Failure(
                 (result.ErrorMessage ?? "The statement failed.") + " The transaction was rolled back.",
                 result.ErrorCode,
@@ -180,6 +196,23 @@ public sealed class QueryExecutionService
             _session.TransactionGate.Release();
         }
     }
+
+    /// <summary>
+    /// Tells the schema tree to load <paramref name="database"/> again after a transaction that changed
+    /// the schema ended. The tree reads outside the transaction, so with transactional DDL it shows a
+    /// change only after <c>COMMIT</c>, and it must drop the change after a rollback.
+    /// </summary>
+    private void NotifySchemaChange(string? database)
+    {
+        if (database is not null)
+            _schemaChanges.Notify(new SchemaChange { Databases = [database] });
+    }
+
+    /// <summary>The refusal of a statement while a COMMIT or ROLLBACK has no known outcome.</summary>
+    private static string UnresolvedFinalizeMessage(string unresolved) =>
+        $"The outcome of the last {unresolved} is not known yet (CADB0509). Run {unresolved} again to "
+        + "finish it on the same transaction. Do not run the statements again in a new transaction: "
+        + "the writes can already be committed. The transaction is still open.";
 
     /// <summary>
     /// Why the statement cannot run in the open transaction, or null when it can. A statement on a
@@ -203,7 +236,9 @@ public sealed class QueryExecutionService
     /// Runs <c>BEGIN</c>, <c>COMMIT</c> or <c>ROLLBACK</c> on the session's transaction. The server has
     /// no SQL form of them over REST: the driver starts and ends a transaction with requests of its
     /// own. A <c>COMMIT</c> or a <c>ROLLBACK</c> closes the transaction also when it fails, because the
-    /// server ends a transaction whose commit or rollback it refuses.
+    /// server ends a transaction whose commit or rollback it refuses. The exception is <c>CADB0509</c>,
+    /// an outcome that is not known: the transaction stays open, and only the same finalize can run
+    /// (<see cref="CamusSessionService.UnresolvedFinalize"/>).
     /// </summary>
     private async Task<QueryResultModel> ExecuteTransactionStatementAsync(
         TransactionStatement statement,
@@ -231,6 +266,10 @@ public sealed class QueryExecutionService
             return QueryResultModel.Failure("Query cancelled." + stillOpen, null, total.Elapsed);
         }
 
+        bool changedSchema = _session.TransactionChangedSchema;
+        string? transactionDatabase = _session.TransactionDatabase;
+        bool finalizing = false;
+
         try
         {
             Stopwatch execute = Stopwatch.StartNew();
@@ -250,21 +289,37 @@ public sealed class QueryExecutionService
 
                     await _session.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
                     message = $"Transaction started in database '{_session.TransactionDatabase}'. "
-                        + "The statements after it run in the transaction until COMMIT or ROLLBACK.";
+                        + "The statements after it run in the transaction until COMMIT or ROLLBACK."
+                        + _session.TransactionalDdl switch
+                        {
+                            true => " Schema DDL in it commits and rolls back with it (transactional_ddl_enabled is on).",
+                            false => " Schema DDL in it commits at once (transactional_ddl_enabled is off).",
+                            null => "",
+                        };
                     break;
 
                 case TransactionStatement.Commit:
                     if (!_session.InTransaction)
                         return QueryResultModel.Failure("No transaction is open, so there is nothing to commit.", null, total.Elapsed);
 
-                    await _session.CommitTransactionAsync().ConfigureAwait(false);
-                    message = "Transaction committed.";
+                    if (_session.UnresolvedFinalize is "ROLLBACK")
+                        return QueryResultModel.Failure(UnresolvedFinalizeMessage("ROLLBACK"), null, total.Elapsed);
+
+                    finalizing = true;
+                    CamusHlcTimestamp? commitTimestamp = await _session.CommitTransactionAsync().ConfigureAwait(false);
+                    message = commitTimestamp is { } ts
+                        ? $"Transaction committed at HLC({ts.N}:{ts.L}:{ts.C})."
+                        : "Transaction committed.";
                     break;
 
                 default:
                     if (!_session.InTransaction)
                         return QueryResultModel.Failure("No transaction is open, so there is nothing to roll back.", null, total.Elapsed);
 
+                    if (_session.UnresolvedFinalize is "COMMIT")
+                        return QueryResultModel.Failure(UnresolvedFinalizeMessage("COMMIT"), null, total.Elapsed);
+
+                    finalizing = true;
                     await _session.RollbackTransactionAsync().ConfigureAwait(false);
                     message = "Transaction rolled back.";
                     break;
@@ -288,6 +343,9 @@ public sealed class QueryExecutionService
             if (statement == TransactionStatement.Begin)
                 return failure;
 
+            if (_session.UnresolvedFinalize is { } unresolved)
+                return QueryResultModel.Failure(UnresolvedFinalizeMessage(unresolved), failure.ErrorCode, failure.TotalDuration);
+
             return QueryResultModel.Failure(
                 failure.ErrorMessage + " The transaction is no longer open.",
                 failure.ErrorCode,
@@ -295,6 +353,11 @@ public sealed class QueryExecutionService
         }
         finally
         {
+            // A transaction that changed the schema and ended: the tree loads it again, after COMMIT
+            // and after ROLLBACK, also when the finalize failed and closed the transaction.
+            if (finalizing && changedSchema && !_session.InTransaction)
+                NotifySchemaChange(transactionDatabase);
+
             _session.TransactionGate.Release();
         }
     }
@@ -382,9 +445,7 @@ public sealed class QueryExecutionService
                 return await ExecuteReaderAsync(command, total, _session.MaxRows, writeReturning: rowsVerb, explain: false, stream: false, readToEnd: false, cancellationToken).ConfigureAwait(false);
             }
 
-            string? note = transaction is not null && SqlScript.CommitsOutsideTransaction(body)
-                ? "CamusDB commits this statement at once, also in a transaction, so a ROLLBACK does not undo it."
-                : null;
+            string? note = transaction is null ? null : TransactionNote(body);
 
             return await ExecuteNonQueryAsync(command, total, note, cancellationToken).ConfigureAwait(false);
         }
@@ -393,6 +454,27 @@ public sealed class QueryExecutionService
             return FailureOf(ex, total);
         }
     }
+
+    /// <summary>
+    /// The note for a statement that ran in the open transaction and that is not a plain part of it,
+    /// or null. See <see cref="SqlScript.TransactionScopeOf"/>.
+    /// </summary>
+    private string? TransactionNote(string sql) => SqlScript.TransactionScopeOf(sql) switch
+    {
+        TransactionScope.Server =>
+            "CamusDB commits this statement at once, also in a transaction, so a ROLLBACK does not undo it.",
+        TransactionScope.SchemaDdl => _session.TransactionalDdl switch
+        {
+            true => "The schema change is part of the transaction: a ROLLBACK undoes it. "
+                + "Other sessions and the schema tree see it after COMMIT.",
+            false => "CamusDB commits this statement at once, also in a transaction, so a ROLLBACK does not undo it. "
+                + "The cluster setting transactional_ddl_enabled makes schema DDL part of the transaction.",
+            null => "If the cluster setting transactional_ddl_enabled is off, CamusDB commits this statement at once, "
+                + "so a ROLLBACK does not undo it. If the setting is on, the change is part of the transaction, "
+                + "and the schema tree shows it after COMMIT.",
+        },
+        _ => null,
+    };
 
     private static async Task<QueryResultModel> ExecuteAdminAsync(
         Stopwatch total,

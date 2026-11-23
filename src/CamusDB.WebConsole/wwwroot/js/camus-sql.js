@@ -358,9 +358,9 @@
             // only where the grammar gives it a meaning. Monarch tokenizes one line at a time, so a
             // phrase split across lines stays uncolored.
             phrases: [
-                // SHOW ENGINE STATS, SHOW SLOW QUERIES, SHOW USERS, SHOW RANGES FROM ... and the
+                // SHOW ENGINE STATS, SHOW SLOW QUERIES, SHOW USERS, SHOW PARTITIONS, SHOW RANGES FROM ... and the
                 // others in show_stmt. No user name ever follows SHOW directly, so these are safe.
-                [/SHOW\s+(?:ENGINE\s+STATS|STATEMENT\s+STATS|CLUSTER\s+(?:SETTINGS|QUERIES|CONNECTIONS)|SLOW\s+QUERIES|INDEX\s+USAGE|STATISTICS|VARIABLES|USERS|QUERIES|CONNECTIONS|EXTENSIONS|RANGES|RANGE)\b/i, 'keyword'],
+                [/SHOW\s+(?:ENGINE\s+STATS|STATEMENT\s+STATS|CLUSTER\s+(?:SETTINGS|QUERIES|CONNECTIONS)|SLOW\s+QUERIES|INDEX\s+USAGE|STATISTICS|VARIABLES|USERS|QUERIES|CONNECTIONS|EXTENSIONS|PARTITIONS|RANGES|RANGE)\b/i, 'keyword'],
                 // SHOW RANGE FROM TABLE t FOR ROW (1). The '(' keeps SHOW GRANTS FOR row plain.
                 [/FOR\s+ROW(?=\s*\()/i, 'keyword'],
 

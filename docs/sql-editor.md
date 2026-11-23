@@ -48,18 +48,49 @@ the editor toolbar.
   `ROLLBACK`.
 - When a statement in the transaction fails, CamusDB rolls back the transaction. The console closes
   the transaction, and the error message tells you. **Stop** during a statement has the same result.
-- A failed `COMMIT` also closes the transaction.
+- A failed `COMMIT` also closes the transaction. The exception is `CADB0509`: the outcome of the
+  `COMMIT` or `ROLLBACK` is not known. The driver retries it a limited number of times. When the
+  outcome is still not known, the transaction stays open, and the toolbar shows *outcome not known*.
+  Run the same `COMMIT` or `ROLLBACK` again to finish it. Until then, the console refuses each other
+  statement. Do not run the statements again in a new transaction, because the writes can already be
+  committed.
+- After a `COMMIT`, the message shows the commit timestamp, for example
+  `Transaction committed at HLC(1:1763820000000:3).` CamusDB orders two transactions that write the
+  same row by this timestamp. A transaction that wrote nothing has no commit timestamp.
 - When the console refuses a statement before it sends it, the transaction stays open. The message
   tells you.
 
-What CamusDB does with some statements in a transaction:
+What CamusDB does with schema DDL in a transaction depends on the cluster setting
+`transactional_ddl_enabled`. The setting is off by default. At `BEGIN`, the console reads the setting
+with `SHOW VARIABLES`, and the `BEGIN` message and the toolbar tooltip show its value. `SHOW VARIABLES`
+needs a superuser. For other users, the console does not know the value, and the result message of a
+schema DDL statement gives both cases.
+
+With `transactional_ddl_enabled` off:
 
 | Statement | Result |
 | --- | --- |
 | `TRUNCATE`, `ALTER TABLE … REWRITE STORAGE`, `ALTER SEQUENCE … RESTART` | Refused with `CADB0538`. The transaction is rolled back. |
 | `CREATE`, `DROP`, `ALTER` or `RENAME DATABASE` | The console refuses it. |
-| Other schema DDL, such as `CREATE TABLE`, `ALTER TABLE` and `DROP TABLE`. Also users, grants and cluster settings. | Commits at once. A `ROLLBACK` does not undo it. The result message tells you. |
+| Other schema DDL, such as `CREATE TABLE`, `ALTER TABLE` and `DROP TABLE` | Commits at once. A `ROLLBACK` does not undo it. The result message tells you. |
 | Schema DDL on a table that the transaction wrote before | The `COMMIT` fails with `CADB0502`, and the writes are lost. |
+
+With `transactional_ddl_enabled` on:
+
+| Statement | Result |
+| --- | --- |
+| `CREATE TABLE`, `DROP TABLE`, the table, column and index renames, `DROP COLUMN`, `DROP INDEX`, `ALTER TABLE … SET` and `RESET`, `COMMENT ON TABLE`, `COLUMN` and `INDEX`, and the view statements | Part of the transaction. The statements after it see the change. `COMMIT` makes it visible to other sessions, and `ROLLBACK` undoes it. |
+| `ADD COLUMN`, `CREATE INDEX`, `ADD UNIQUE`, `ADD PRIMARY KEY` | Part of the transaction when no existing row needs work, for example on a table that the transaction created. Otherwise CamusDB refuses it. |
+| `TRUNCATE`, `REWRITE STORAGE`, sequences, triggers, functions, extensions, materialized views and `CREATE TABLE … AS` | Refused with `CADB0538`. The transaction is rolled back. |
+| `CREATE`, `DROP`, `ALTER` or `RENAME DATABASE` | The console refuses it. |
+
+- One transaction at a time can change the schema of a database. A transaction that waits for longer
+  than 30 s gets `CADB0504`.
+- The schema tree reads outside the transaction, so it shows a schema change only after `COMMIT`.
+  When a transaction that changed the schema ends, the tree loads the database again.
+
+With the setting on or off, users, grants, cluster settings and `CANCEL QUERY` commit at once. A
+`ROLLBACK` does not undo them, and the result message tells you.
 
 - A transaction stays in one database. While it is open, the console does not switch to another
   database, so the tree cannot open the tables of another database.

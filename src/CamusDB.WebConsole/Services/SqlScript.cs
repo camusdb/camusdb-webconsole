@@ -26,6 +26,19 @@ public enum SchemaEffect
     Databases,
 }
 
+/// <summary>How CamusDB runs a statement inside an explicit transaction. See <see cref="SqlScript.TransactionScopeOf"/>.</summary>
+public enum TransactionScope
+{
+    /// <summary>The statement is part of the transaction.</summary>
+    Transaction,
+
+    /// <summary>Schema DDL. The cluster setting <c>transactional_ddl_enabled</c> decides.</summary>
+    SchemaDdl,
+
+    /// <summary>Users, grants, cluster settings and <c>CANCEL QUERY</c>. They always commit at once.</summary>
+    Server,
+}
+
 /// <summary>A statement that starts or ends the session's explicit transaction.</summary>
 public enum TransactionStatement
 {
@@ -345,24 +358,35 @@ public static class SqlScript
     }
 
     /// <summary>
-    /// True for a statement that CamusDB commits at once, also inside an explicit transaction, so a
-    /// <c>ROLLBACK</c> of the transaction does not undo it. The server runs each schema DDL statement
-    /// in an internal transaction of its own, and it runs users, grants, cluster settings and
-    /// <c>CANCEL QUERY</c> outside every transaction. Remove a statement from this list when the server
-    /// makes it part of the caller's transaction.
+    /// How CamusDB runs <paramref name="sql"/> inside an explicit transaction.
+    /// <list type="bullet">
+    /// <item><see cref="TransactionScope.Server"/>: users, grants, cluster settings and
+    /// <c>CANCEL QUERY</c>. The server runs them outside every transaction, so they commit at once.</item>
+    /// <item><see cref="TransactionScope.SchemaDdl"/>: schema DDL. With the cluster setting
+    /// <c>transactional_ddl_enabled</c> off, the server commits each statement at once in an internal
+    /// transaction of its own. With the setting on, the statement commits and rolls back with the
+    /// transaction, or the server refuses it with <c>CADB0538</c>.</item>
+    /// <item><see cref="TransactionScope.Transaction"/>: each other statement.</item>
+    /// </list>
     /// </summary>
-    public static bool CommitsOutsideTransaction(string sql)
+    public static TransactionScope TransactionScopeOf(string sql)
     {
         List<string> words = LeadingWords(sql, 3);
         if (words.Count == 0)
-            return false;
+            return TransactionScope.Transaction;
+
+        string second = words.Count > 1 ? words[1] : "";
 
         return words[0] switch
         {
-            "CREATE" or "ALTER" or "DROP" or "RENAME" or "COMMENT" or "TRUNCATE" or "GRANT" or "REVOKE" => true,
-            "SET" or "RESET" => words.Count == 3 && words[1] == "CLUSTER" && words[2] == "SETTING",
-            "CANCEL" => words.Count > 1 && words[1] == "QUERY",
-            _ => false,
+            "GRANT" or "REVOKE" => TransactionScope.Server,
+            "CREATE" or "ALTER" or "DROP" => second == "USER" ? TransactionScope.Server : TransactionScope.SchemaDdl,
+            "RENAME" or "COMMENT" or "TRUNCATE" => TransactionScope.SchemaDdl,
+            "SET" or "RESET" => words.Count == 3 && second == "CLUSTER" && words[2] == "SETTING"
+                ? TransactionScope.Server
+                : TransactionScope.Transaction,
+            "CANCEL" => second == "QUERY" ? TransactionScope.Server : TransactionScope.Transaction,
+            _ => TransactionScope.Transaction,
         };
     }
 

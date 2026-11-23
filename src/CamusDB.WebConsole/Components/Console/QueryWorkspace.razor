@@ -54,13 +54,17 @@
                             <MudIcon Icon="@Icons.Material.Filled.PendingActions" Size="Size.Small" />
                             Transaction open · @Session.TransactionDatabase ·
                             @Session.TransactionStatements statement@(Session.TransactionStatements == 1 ? "" : "s")
+                            @if (Session.UnresolvedFinalize is { } unresolved)
+                            {
+                                <text> · @unresolved outcome not known</text>
+                            }
                         </span>
                     </MudTooltip>
                     <MudButton Variant="Variant.Outlined"
                                Size="Size.Small"
                                Class="txn-commit-btn"
                                StartIcon="@Icons.Material.Filled.Check"
-                               Disabled="_running"
+                               Disabled="@(_running || Session.UnresolvedFinalize is "ROLLBACK")"
                                OnClick="@(() => FinishTransactionAsync("COMMIT"))">
                         Commit
                     </MudButton>
@@ -69,7 +73,7 @@
                                Color="Color.Warning"
                                Class="txn-rollback-btn"
                                StartIcon="@Icons.Material.Filled.Undo"
-                               Disabled="_running"
+                               Disabled="@(_running || Session.UnresolvedFinalize is "COMMIT")"
                                OnClick="@(() => FinishTransactionAsync("ROLLBACK"))">
                         Rollback
                     </MudButton>
@@ -299,9 +303,18 @@
     private void OnSessionChanged() => InvokeAsync(StateHasChanged);
 
     private string TransactionTooltip() =>
-        $"Started at {Session.TransactionStartedAt:HH:mm:ss}. Each statement runs in this transaction until "
-        + "COMMIT or ROLLBACK. CamusDB rolls back a transaction that is idle for longer than its idle "
-        + "timeout, 5 minutes by default.";
+        Session.UnresolvedFinalize is { } unresolved
+            ? $"The outcome of the last {unresolved} is not known yet (CADB0509). Run {unresolved} again to finish "
+                + "it. The writes can already be committed, so do not run the statements again in a new transaction."
+            : $"Started at {Session.TransactionStartedAt:HH:mm:ss}. Each statement runs in this transaction until "
+                + "COMMIT or ROLLBACK. CamusDB rolls back a transaction that is idle for longer than its idle "
+                + "timeout, 5 minutes by default."
+                + Session.TransactionalDdl switch
+                {
+                    true => " Schema DDL commits and rolls back with the transaction (transactional_ddl_enabled is on).",
+                    false => " Schema DDL commits at once (transactional_ddl_enabled is off).",
+                    null => "",
+                };
 
     /// <summary>
     /// Runs COMMIT or ROLLBACK for a toolbar button, as the editor runs the statement. The result goes
