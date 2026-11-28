@@ -128,9 +128,49 @@ All rename items open one dialog. It shows the statement before it runs:
 
 *Edit/View Data* opens a data tab. It runs `SELECT *` and attaches the table's schema to the result.
 This gives each row an **Edit** and a **Delete** action. They are also in the menu of a right-click on
-the row, as *Edit row* and *Delete row*. The tab
-pages through the table, and it sorts and filters on the server (see
-[Results](results.md#sort-and-filter)).
+the row, as *Edit row* and *Delete row*. You can also change one cell in the grid (see
+[Change a cell](#change-a-cell)). The tab pages through the table, and it sorts and filters on the
+server (see [Results](results.md#sort-and-filter)).
+
+The tab stays a data tab while you run only the query that the console wrote for it. If you run other
+SQL in the tab, the tab becomes a plain query tab, without the edit actions. The reason: the actions
+find a row by the primary key values in the result, and other SQL can return rows of another table.
+To get the actions again, use *Edit/View Data* again.
+
+### Change a cell
+
+Double-click a cell to change its value in the grid. You can also select the cell and press **Enter**
+or **F2**, or right-click it and select *Edit cell*.
+
+| Key | Result |
+| --- | --- |
+| **Enter** | Saves the value |
+| **Tab** or **Shift+Tab** | Saves the value, and selects the next or the previous cell |
+| **Esc** | Closes the editor. The cell keeps its value |
+| A click outside the editor | Saves the value |
+
+- The console runs `UPDATE … SET column = value WHERE primary key … RETURNING *`. The row in the grid
+  gets the values that the server returns. The query does not run again, so the scroll position and
+  the rows of **Fetch more** stay.
+- A green bar marks each cell that a save changed. The marks go away when the query runs again.
+- If the value is not correct for the column type, or the server refuses it, the editor stays open
+  with the error. Correct the value, or press **Esc**.
+- A value that did not change writes nothing. A `NULL` cell starts empty, so an empty value keeps
+  `NULL`.
+- To write `NULL`, right-click the cell and select *Set to NULL*. A `NOT NULL` column does not have
+  this item.
+- A `BOOL` cell gets a list with `true` and `false`. A new choice saves at once.
+- A double-click on a `JSONB` cell opens the edit dialog, because a document needs more space than a
+  cell has.
+- A primary key cell and a `BYTES` cell cannot change in the grid.
+- If no row has the primary key now, nothing changes, and a message tells you. For example, another
+  session deleted the row.
+- In an open transaction, the `UPDATE` is part of the transaction. The first save in the transaction
+  tells you so.
+
+### Values
+
+These rules apply to the edit dialog and to a change in a cell.
 
 - The edit dialog comes from the column schema. Primary key fields are read-only. A nullable field
   gets a **NULL** toggle.
@@ -139,13 +179,17 @@ pages through the table, and it sorts and filters on the server (see
   are 32 bits. A column made before the server enforced these widths shows as `INT64` and keeps the
   64-bit range.
 - `UPDATE` and `DELETE` find the row by its primary key. A table without a primary key has both
-  actions disabled, with a *Primary key required* hint.
+  actions disabled, with a *Primary key required* hint. If the result does not hold each primary key
+  column, the console refuses the change, because part of a composite key can find more than one row.
 - A `NUMERIC` value is written as `NUMERIC '…'`, in `SET` and in the `WHERE` on the primary key. The
   reason: a bare decimal is a `FLOAT64` literal, and a `NUMERIC` compares with a float as a double.
+- A `DATETIME` value is UTC. You can type the form that the grid shows (`2026-01-02 03:04:05.000`),
+  ISO-8601, or a date only. The console writes the value as ISO-8601 UTC text, such as
+  `'2026-01-02T03:04:05Z'`, because the server takes only that form.
 - A `JSONB` field opens with the document indented, in a multi-line field. The text must be one JSON
   document. The console writes it on one line as `JSONB '…'`. The text `null` is a JSON `null`
   document. The **NULL** toggle is SQL `NULL`.
-- After an edit or a delete, the grid runs its query again.
+- After a save in the edit dialog, or a delete, the grid runs the data tab's query again.
 
 ## Export a table
 

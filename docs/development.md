@@ -18,8 +18,8 @@ src/CamusDB.WebConsole/
   Models/               # Query results, query plans, schema nodes, table data context, UI preferences,
                         # query history entries
   Options/              # CamusDbOptions
-  wwwroot/js/           # camus-sql.js (Monaco language), download.js, grid.js (cell selection and
-                        # copy of the results grid), storage.js
+  wwwroot/js/           # camus-sql.js (Monaco language), download.js, grid.js (cell selection, copy and
+                        # cell edit of the results grid), storage.js
 ```
 
 ## Publish

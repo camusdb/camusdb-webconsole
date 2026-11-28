@@ -1,4 +1,5 @@
 @inject QueryExecutionService Queries
+@inject CamusSessionService Session
 @inject ConsolePreferencesService Prefs
 @inject IDialogService DialogService
 @inject IJSRuntime Js
@@ -39,7 +40,7 @@ else
         {
             <button type="button"
                     class="results-fetch-more"
-                    disabled="@Busy"
+                    disabled="@(Busy || _saving)"
                     title="@($"Get the next {Result.MaxRows:N0} rows")"
                     @onclick="OnFetchMore">
                 <MudIcon Icon="@Icons.Material.Filled.ExpandMore" Size="Size.Small" />
@@ -63,13 +64,13 @@ else
                            placeholder="condition, e.g. id > 10"
                            aria-label="Filter rows with a WHERE condition"
                            spellcheck="false"
-                           disabled="@Busy"
+                           disabled="@(Busy || _saving)"
                            @bind="_whereDraft"
                            @bind:event="oninput"
                            @onkeydown="OnWhereKeyDownAsync" />
                     @if (!string.IsNullOrWhiteSpace(ServerFilter) || !string.IsNullOrWhiteSpace(_whereDraft))
                     {
-                        <button type="button" title="Remove the filter" disabled="@Busy" @onclick="ClearWhereAsync">×</button>
+                        <button type="button" title="Remove the filter" disabled="@(Busy || _saving)" @onclick="ClearWhereAsync">×</button>
                     }
                 </div>
             }
@@ -109,7 +110,8 @@ else
         }
         @if (TableContext is not null)
         {
-            <span class="results-table-badge">@TableContext.Table</span>
+            <span class="results-table-badge"
+                  title="@(_canMutate ? "Double-click a cell, or select it and press Enter, to change its value." : "The table has no primary key, so its rows cannot change here.")">@TableContext.Table</span>
         }
         @if (Result.Columns.Count > 0)
         {
@@ -215,14 +217,52 @@ else
                             {
                                 object? value = i < row.Length ? row[i] : null;
                                 string selected = IsSelected(rowIndex, i) ? " cell-selected" : "";
-                                @if (value is JsonbText document)
+                                string saved = IsSaved(row, i) ? " cell-saved" : "";
+                                @if (_edit is { } edit && ReferenceEquals(edit.Row, row) && edit.Column == i)
+                                {
+                                    @* grid.js sends the editor's value when Enter, Tab or a click outside ends the edit. *@
+                                    <td class="@(EditingCellClass(edit) + selected)" data-c="@i">
+                                        @if (edit.IsBool)
+                                        {
+                                            <select class="cell-editor"
+                                                    data-grid-editor="@_gridId"
+                                                    aria-label="@($"New value of {Result.Columns[i].Name}")"
+                                                    title="@edit.Error"
+                                                    disabled="@edit.Saving"
+                                                    value="@edit.Text">
+                                                @if (edit.Text.Length == 0)
+                                                {
+                                                    <option value="" disabled>NULL</option>
+                                                }
+                                                <option value="true">true</option>
+                                                <option value="false">false</option>
+                                            </select>
+                                        }
+                                        else
+                                        {
+                                            @* The size sets the width that the input asks of its column, so that the column does not grow. *@
+                                            <input type="text"
+                                                   class="cell-editor"
+                                                   data-grid-editor="@_gridId"
+                                                   aria-label="@($"New value of {Result.Columns[i].Name}")"
+                                                   title="@edit.Error"
+                                                   spellcheck="false"
+                                                   autocomplete="off"
+                                                   size="@edit.Width"
+                                                   disabled="@edit.Saving"
+                                                   value="@edit.Text"
+                                                   @oninput="OnEditInput" />
+                                        }
+                                    </td>
+                                }
+                                else if (value is JsonbText document)
                                 {
                                     @* A document can be long. The cell shows its start, and the tooltip shows all of it. *@
-                                    <td class="@("cell-json" + selected)" data-c="@i"><span class="cell-json-text" title="@document.Text">@document.Text</span></td>
+                                    <td class="@("cell-json" + selected + saved)" data-c="@i"><span class="cell-json-text" title="@document.Text">@document.Text</span></td>
                                 }
                                 else
                                 {
-                                    <td class="@(CellClass(Result.Columns[i], value) + selected)" data-c="@i">@FormatCell(value)</td>
+                                    <td class="@(CellClass(Result.Columns[i], value) + selected + saved)" data-c="@i">@FormatCell(value)</td>
                                 }
                             }
                             @if (ShowRowActions)
@@ -290,6 +330,17 @@ else
             @if (SelectionBounds is not null)
             {
                 <div class="results-row-menu-sep" role="separator"></div>
+            }
+            @if (MenuCellKind == CellEditKind.Editable)
+            {
+                <button type="button" role="menuitem" @onclick="EditMenuCellAsync">
+                    <span>Edit cell</span>
+                    <span class="results-row-menu-key">Enter</span>
+                </button>
+                @if (MenuCellCanSetNull)
+                {
+                    <button type="button" role="menuitem" @onclick="SetMenuCellNullAsync">Set to NULL</button>
+                }
             }
             <button type="button" role="menuitem" disabled="@(!_canMutate)" @onclick="() => EditMenuRowAsync()">Edit row</button>
             <button type="button" role="menuitem" class="danger" disabled="@(!_canMutate)" @onclick="() => DeleteMenuRowAsync()">Delete row</button>
@@ -370,6 +421,61 @@ else
     private object?[]? _menuRow;
     private string _menuStyle = "";
 
+    /// <summary>The cell of the right-click, or null on the actions column.</summary>
+    private CellPos? _menuCell;
+
+    /// <summary>
+    /// What a cell of a data tab can do: change in its own cell, open the row dialog, or nothing. The
+    /// other values give the reason that the cell cannot change.
+    /// </summary>
+    private enum CellEditKind { None, Editable, Dialog, NoPrimaryKey, PrimaryKey, Bytes }
+
+    /// <summary>The value that the user changes in a cell, and the column it goes to.</summary>
+    private sealed class CellEdit
+    {
+        /// <summary>The row of the result. A save writes the new values into this array.</summary>
+        public required object?[] Row { get; init; }
+
+        /// <summary>The position of the row in <see cref="_view"/>. It is correct until the view rebuilds, which ends the edit.</summary>
+        public required int RowIndex { get; init; }
+
+        public required int Column { get; init; }
+
+        /// <summary>The text that the editor started with. A NULL cell starts with empty text.</summary>
+        public required string Original { get; init; }
+
+        public required string Text { get; set; }
+
+        public bool IsBool { get; init; }
+
+        /// <summary>The <c>size</c> of the input, in characters: about the length of the value.</summary>
+        public int Width { get; init; }
+
+        public string? Error { get; set; }
+
+        public bool Saving { get; set; }
+    }
+
+    /// <summary>The open cell editor, or null.</summary>
+    private CellEdit? _edit;
+
+    /// <summary>True while an UPDATE of a cell runs. The grid does not start a second one, or a query.</summary>
+    private bool _saving;
+
+    private bool _focusEditor;
+    private bool _focusGrid;
+    private bool _skipRender;
+
+    /// <summary>The column schema of each result column, or null when the table has no column of that name.</summary>
+    private ColumnSchemaInfo?[] _columnSchemas = [];
+    private (QueryResultModel? Result, TableDataContext? Table) _schemaSource;
+
+    /// <summary>The cells that a save changed since the query ran. The row arrays compare by reference.</summary>
+    private readonly HashSet<(object?[] Row, int Column)> _savedCells = [];
+
+    /// <summary>The start of the last transaction that the grid told the user about.</summary>
+    private DateTimeOffset? _notedTransaction;
+
     /// <summary>A cell of the grid: a position in <see cref="_view"/> and a column index.</summary>
     private readonly record struct CellPos(int Row, int Column);
 
@@ -425,9 +531,36 @@ else
                 _quickFilter = "";
             }
 
+            // "Fetch more" keeps the row arrays of the earlier pages, so their saved marks stay. A new
+            // run gives new arrays, and the marks go away.
+            if (_savedCells.Count > 0)
+            {
+                HashSet<object?[]> rows = new(Result?.Rows ?? [], ReferenceEqualityComparer.Instance);
+                _savedCells.RemoveWhere(cell => !rows.Contains(cell.Row));
+            }
+
             _viewSource = Result;
             RebuildView();
         }
+
+        if (!ReferenceEquals(_schemaSource.Result, Result) || !ReferenceEquals(_schemaSource.Table, TableContext))
+        {
+            _schemaSource = (Result, TableContext);
+            _columnSchemas = Result is null || TableContext is null
+                ? []
+                : Result.Columns
+                    .Select(c => TableContext.Columns.FirstOrDefault(s => string.Equals(s.Name, c.Name, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+        }
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!_skipRender)
+            return true;
+
+        _skipRender = false;
+        return false;
     }
 
     /// <summary>
@@ -438,6 +571,7 @@ else
     {
         _anchor = null;
         _focus = null;
+        _edit = null;
         CloseRowMenu();
 
         BuildView();
@@ -515,7 +649,7 @@ else
 
         if (ServerSide)
         {
-            if (Busy)
+            if (Busy || _saving)
                 return;
 
             GridSort next = current switch
@@ -587,14 +721,14 @@ else
 
     private async Task OnWhereKeyDownAsync(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter" && !Busy)
+        if (e.Key == "Enter" && !Busy && !_saving)
             await OnServerFilter.InvokeAsync(_whereDraft.Trim());
     }
 
     private async Task ClearWhereAsync()
     {
         _whereDraft = "";
-        if (!string.IsNullOrWhiteSpace(ServerFilter))
+        if (!string.IsNullOrWhiteSpace(ServerFilter) && !_saving)
             await OnServerFilter.InvokeAsync("");
     }
 
@@ -736,12 +870,14 @@ else
         StateHasChanged();
     }
 
-    /// <summary>Escape closes the menu, or else removes the selection.</summary>
+    /// <summary>Escape closes the menu, or else ends the cell edit without a save, or else removes the selection.</summary>
     [JSInvokable]
     public void Escape()
     {
         if (_menuOpen)
             CloseRowMenu();
+        else if (_edit is not null && !_saving)
+            _edit = null;
         else
         {
             _anchor = null;
@@ -766,6 +902,7 @@ else
         }
 
         _menuRow = ShowRowActions && row >= 0 && row < _view.Count ? _view[row] : null;
+        _menuCell = _menuRow is not null && IsCell(row, column) ? new CellPos(row, column) : null;
         if (SelectionBounds is null && _menuRow is null)
             return;
 
@@ -827,15 +964,34 @@ else
     {
         _menuOpen = false;
         _menuRow = null;
+        _menuCell = null;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender)
-            return;
+        if (firstRender)
+        {
+            _selfRef = DotNetObjectReference.Create(this);
+            await Js.InvokeVoidAsync("camusGrid.register", _gridId, _selfRef);
+        }
 
-        _selfRef = DotNetObjectReference.Create(this);
-        await Js.InvokeVoidAsync("camusGrid.register", _gridId, _selfRef);
+        try
+        {
+            if (_focusEditor)
+            {
+                _focusEditor = false;
+                await Js.InvokeVoidAsync("camusGrid.focusEditor", _gridId);
+            }
+            else if (_focusGrid)
+            {
+                _focusGrid = false;
+                await Js.InvokeVoidAsync("camusGrid.focusGrid", _gridId);
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, and the page with it.
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -950,6 +1106,10 @@ else
         }
     }
 
+    /// <summary>
+    /// The primary key values of <paramref name="row"/>, or an empty list when the result does not
+    /// hold each primary key column. A WHERE on part of a composite key can match more than one row.
+    /// </summary>
     private List<(string Column, object? Value)> BuildPrimaryKeyValues(object?[] row)
     {
         List<(string Column, object? Value)> pk = [];
@@ -963,12 +1123,345 @@ else
         foreach (ColumnSchemaInfo col in TableContext.PrimaryKeyColumns)
         {
             if (!ordinals.TryGetValue(col.Name, out int index))
-                continue;
+                return [];
             object? value = index < row.Length ? row[index] : null;
             pk.Add((col.Name, value));
         }
 
         return pk;
+    }
+
+    private bool IsSaved(object?[] row, int column) =>
+        _savedCells.Count > 0 && _savedCells.Contains((row, column));
+
+    private static string EditingCellClass(CellEdit edit) =>
+        string.IsNullOrEmpty(edit.Error) ? "cell-editing" : "cell-editing cell-editing-error";
+
+    private CellEditKind EditKindOf(int column, object? value)
+    {
+        if (TableContext is null || Result is null || column < 0 || column >= _columnSchemas.Length)
+            return CellEditKind.None;
+
+        if (!_canMutate)
+            return CellEditKind.NoPrimaryKey;
+
+        ColumnSchemaInfo? schema = _columnSchemas[column];
+        if (schema is null)
+            return CellEditKind.None;
+
+        if (schema.IsPrimaryKey)
+            return CellEditKind.PrimaryKey;
+
+        // The grid shows a blob as hex text, and no editor turns that text back into bytes.
+        if (value is byte[] || SqlBuilder.IsBytesType(schema.Type))
+            return CellEditKind.Bytes;
+
+        // A document needs more space than a cell has. The dialog gives it a multi-line field.
+        if (value is JsonbText || SqlBuilder.IsJsonbType(schema.Type))
+            return CellEditKind.Dialog;
+
+        return CellEditKind.Editable;
+    }
+
+    private CellEditKind MenuCellKind =>
+        _menuCell is { } cell && IsCell(cell.Row, cell.Column)
+            ? EditKindOf(cell.Column, At(_view[cell.Row], cell.Column))
+            : CellEditKind.None;
+
+    private bool MenuCellCanSetNull =>
+        _menuCell is { } cell
+        && IsCell(cell.Row, cell.Column)
+        && At(_view[cell.Row], cell.Column) is not null
+        && cell.Column < _columnSchemas.Length
+        && _columnSchemas[cell.Column] is { } schema
+        && SqlBuilder.IsNullable(schema);
+
+    /// <summary>
+    /// A double-click on a cell, or Enter or F2 on the selected cell. A cell that can change gets an
+    /// editor. A JSONB cell opens the row dialog. Each other cell of a data tab tells why it cannot
+    /// change.
+    /// </summary>
+    [JSInvokable]
+    public async Task BeginEdit(int row, int column)
+    {
+        if (!IsCell(row, column) || Busy || _saving)
+            return;
+
+        // An edit that did not save stays open, with its error, until a save or Escape ends it.
+        if (_edit is not null)
+        {
+            _focusEditor = true;
+            StateHasChanged();
+            return;
+        }
+
+        _anchor = new CellPos(row, column);
+        _focus = _anchor;
+
+        object?[] cells = _view[row];
+        object? value = At(cells, column);
+
+        switch (EditKindOf(column, value))
+        {
+            case CellEditKind.Editable:
+                ColumnSchemaInfo schema = _columnSchemas[column]!;
+                string text = CellText.EditText(value);
+                _edit = new CellEdit
+                {
+                    Row = cells,
+                    RowIndex = row,
+                    Column = column,
+                    Original = text,
+                    Text = text,
+                    IsBool = SqlBuilder.IsBoolType(schema.Type),
+                    Width = Math.Clamp(text.Length + 1, 4, 60),
+                };
+                _focusEditor = true;
+                break;
+
+            case CellEditKind.Dialog:
+                StateHasChanged();
+                await EditRowAsync(cells);
+                return;
+
+            case CellEditKind.NoPrimaryKey:
+                Snackbar.Add("The table has no primary key, so its rows cannot change here.", Severity.Info);
+                break;
+
+            case CellEditKind.PrimaryKey:
+                Snackbar.Add("A primary key column cannot change here.", Severity.Info);
+                break;
+
+            case CellEditKind.Bytes:
+                Snackbar.Add("A BYTES value cannot change here. Use an UPDATE statement.", Severity.Info);
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public Task EditSelectedCell() =>
+        _focus is CellPos cell ? BeginEdit(cell.Row, cell.Column) : Task.CompletedTask;
+
+    /// <summary>
+    /// grid.js ends the edit with the editor's value. <paramref name="move"/> tells how: <c>stay</c>
+    /// (Enter), <c>next</c> or <c>previous</c> (Tab or Shift+Tab), or <c>blur</c> (the focus went to
+    /// another element). An unchanged value closes the editor without an UPDATE.
+    /// </summary>
+    [JSInvokable]
+    public async Task CommitEdit(string text, string move)
+    {
+        if (_edit is not { } edit || _saving)
+            return;
+
+        edit.Text = text;
+
+        if (string.Equals(text, edit.Original, StringComparison.Ordinal))
+        {
+            CloseEdit(edit, move);
+            return;
+        }
+
+        await SaveCellAsync(edit.Row, edit.Column, text, isNull: false, edit, move);
+    }
+
+    /// <summary>Escape in the editor. The cell keeps its value.</summary>
+    [JSInvokable]
+    public void CancelEdit()
+    {
+        if (_edit is null || _saving)
+            return;
+
+        _edit = null;
+        _focusGrid = true;
+        StateHasChanged();
+    }
+
+    /// <summary>The editor keeps its text on the server, so that a row that scrolls away and back keeps it too.</summary>
+    private void OnEditInput(ChangeEventArgs e)
+    {
+        if (_edit is null)
+            return;
+
+        _edit.Text = e.Value?.ToString() ?? "";
+
+        // The input already shows the text. A render of the grid for each key would change nothing.
+        _skipRender = true;
+    }
+
+    private void CloseEdit(CellEdit edit, string move)
+    {
+        // A new result ended the edit while the UPDATE ran. The row position of the edit is then old.
+        if (!ReferenceEquals(_edit, edit))
+        {
+            StateHasChanged();
+            return;
+        }
+
+        _edit = null;
+
+        if (move is "next" or "previous" && Result is not null)
+        {
+            int column = Math.Clamp(edit.Column + (move == "next" ? 1 : -1), 0, Result.Columns.Count - 1);
+            if (IsCell(edit.RowIndex, column))
+            {
+                _anchor = new CellPos(edit.RowIndex, column);
+                _focus = _anchor;
+            }
+        }
+
+        // After a click outside the grid, the focus stays where the click put it.
+        if (move != "blur")
+            _focusGrid = true;
+
+        StateHasChanged();
+    }
+
+    private async Task EditMenuCellAsync()
+    {
+        CellPos? cell = _menuCell;
+        CloseRowMenu();
+        if (cell is { } c)
+            await BeginEdit(c.Row, c.Column);
+    }
+
+    private async Task SetMenuCellNullAsync()
+    {
+        CellPos? cell = _menuCell;
+        CloseRowMenu();
+        if (cell is not { } c || !IsCell(c.Row, c.Column) || Busy || _saving)
+            return;
+
+        object?[] row = _view[c.Row];
+        CellEdit? edit = _edit is { } open && ReferenceEquals(open.Row, row) && open.Column == c.Column ? open : null;
+        await SaveCellAsync(row, c.Column, text: null, isNull: true, edit, "stay");
+    }
+
+    /// <summary>
+    /// Runs <c>UPDATE … SET column = value WHERE primary key … RETURNING *</c> for one cell, and writes
+    /// the returned row into the grid's row. The query does not run again, so the scroll position and
+    /// the rows of "Fetch more" stay. In an open transaction, the UPDATE is part of the transaction.
+    /// </summary>
+    private async Task SaveCellAsync(object?[] row, int column, string? text, bool isNull, CellEdit? edit, string move)
+    {
+        if (TableContext is null || Result is null || column >= _columnSchemas.Length || _columnSchemas[column] is not { } schema)
+            return;
+
+        if (!SqlBuilder.TryValidateField(text, schema.Type, SqlBuilder.IsNullable(schema), isNull, out string? error))
+        {
+            Fail(edit, error ?? "The value is not correct for the column type.", move);
+            return;
+        }
+
+        List<(string Column, object? Value)> pk = BuildPrimaryKeyValues(row);
+        if (pk.Count == 0)
+        {
+            Fail(edit, "The result does not hold the primary key of the row.", move);
+            return;
+        }
+
+        string table = TableContext.Table;
+        string sql = SqlBuilder.BuildUpdateFromText(table, [(schema.Name, text, schema.Type, isNull)], pk, returnRow: true);
+
+        _saving = true;
+        if (edit is not null)
+            edit.Saving = true;
+        StateHasChanged();
+
+        QueryResultModel result;
+        try
+        {
+            result = await Queries.ExecuteAsync(sql);
+        }
+        catch (Exception ex)
+        {
+            result = QueryResultModel.Failure(ex.Message, null, TimeSpan.Zero);
+        }
+        finally
+        {
+            _saving = false;
+            if (edit is not null)
+                edit.Saving = false;
+        }
+
+        if (!result.Success)
+        {
+            Fail(edit, result.ErrorMessage ?? "The update failed.", move);
+            return;
+        }
+
+        if (result.Rows.Count == 0)
+        {
+            if (edit is not null && ReferenceEquals(_edit, edit))
+                _edit = null;
+            Snackbar.Add($"No row of {table} has this primary key now, so nothing changed. Run the query again to see the table.", Severity.Warning);
+            StateHasChanged();
+            return;
+        }
+
+        WriteReturnedRow(row, result);
+        _savedCells.Add((row, column));
+        NoteTransaction();
+
+        if (edit is not null)
+            CloseEdit(edit, move);
+        else
+            StateHasChanged();
+    }
+
+    /// <summary>
+    /// Puts the values of the RETURNING row into the grid's row, by column name. The row array is the
+    /// one in <see cref="QueryResultModel.Rows"/>, so a copy and an export also get the new values.
+    /// </summary>
+    private void WriteReturnedRow(object?[] row, QueryResultModel returned)
+    {
+        if (Result is null)
+            return;
+
+        Dictionary<string, int> ordinals = new(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < Result.Columns.Count; i++)
+            ordinals.TryAdd(Result.Columns[i].Name, i);
+
+        object?[] values = returned.Rows[0];
+        for (int j = 0; j < returned.Columns.Count && j < values.Length; j++)
+        {
+            if (ordinals.TryGetValue(returned.Columns[j].Name, out int i) && i < row.Length)
+                row[i] = values[j];
+        }
+    }
+
+    /// <summary>
+    /// A save that did not complete. The editor stays open with the error, so the text is not lost.
+    /// A click outside the grid does not take the focus back, and the same error does not show twice.
+    /// </summary>
+    private void Fail(CellEdit? edit, string error, string move)
+    {
+        if (edit is null || !ReferenceEquals(_edit, edit))
+        {
+            Snackbar.Add(error, Severity.Error);
+            StateHasChanged();
+            return;
+        }
+
+        bool repeated = move == "blur" && string.Equals(edit.Error, error, StringComparison.Ordinal);
+        edit.Error = error;
+        if (!repeated)
+            Snackbar.Add(error, Severity.Error);
+        if (move != "blur")
+            _focusEditor = true;
+
+        StateHasChanged();
+    }
+
+    /// <summary>The first save in an open transaction says that the change is not committed yet.</summary>
+    private void NoteTransaction()
+    {
+        if (!Session.InTransaction || Session.TransactionStartedAt == _notedTransaction)
+            return;
+
+        _notedTransaction = Session.TransactionStartedAt;
+        Snackbar.Add("The change is part of the open transaction. COMMIT keeps it, and ROLLBACK removes it.", Severity.Info);
     }
 
     private static string FormatCell(object? value) => CellText.Format(value);

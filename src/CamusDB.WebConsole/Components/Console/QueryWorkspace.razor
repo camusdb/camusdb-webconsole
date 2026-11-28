@@ -263,7 +263,7 @@
         {
             ActiveTab.Sql = sql;
             ActiveTab.Title = TruncateTitle(sql);
-            ActiveTab.DataContext = null;
+            ActiveTab.LeaveDataMode();
             ActiveTab.ClearResults();
             await PersistTabsAsync();
         }
@@ -286,6 +286,7 @@
             ActiveTab.Sql = sql;
             ActiveTab.Title = $"data:{context.Table}";
             ActiveTab.DataContext = context;
+            ActiveTab.DataSql = sql;
             ActiveTab.DataWhere = null;
             ActiveTab.DataOrderBy = null;
             ActiveTab.DataDescending = false;
@@ -297,7 +298,7 @@
 
         // Programmatic: run the SELECT we just wrote, not a selection left over from the old content.
         _hasSelection = false;
-        await RunCoreAsync(RunMode.Tab);
+        await RunCoreAsync(RunMode.Data);
     }
 
     private void OnSessionChanged() => InvokeAsync(StateHasChanged);
@@ -460,10 +461,11 @@
         Script,
 
         /// <summary>
-        /// The tab's own SQL, never the selection. For programmatic re-runs (a row edit refreshing its
-        /// grid), which must not execute whatever the user happens to have highlighted.
+        /// The query of a data tab (<see cref="QueryTab.DataSql"/>), which the console wrote. Not the
+        /// text of the editor and not the selection: the user can change both after the last run, and
+        /// a re-run after a row edit must not run that text, and must not ask about it.
         /// </summary>
-        Tab,
+        Data,
     }
 
     private Task RunAsync() => RunCoreAsync(RunMode.Statement);
@@ -481,17 +483,20 @@
             return;
         }
 
+        QueryTab tab = ActiveTab;
+        if (mode == RunMode.Data && (tab.DataContext is null || string.IsNullOrEmpty(tab.DataSql)))
+            return;
+
         // A programmatic run has just written the tab's SQL, and the editor can still show the old text
         // until it renders again. Reading the editor back then would replace the new SQL with the old.
-        if (mode != RunMode.Tab)
+        if (mode != RunMode.Data)
             await PersistActiveEditorAsync();
 
-        QueryTab tab = ActiveTab;
-        string tabSql = tab.Sql ?? "";
+        string tabSql = mode == RunMode.Data ? tab.DataSql! : tab.Sql ?? "";
 
         string? selected = null;
         int? cursor = null;
-        if (mode != RunMode.Tab && _editor is not null)
+        if (mode != RunMode.Data && _editor is not null)
         {
             try
             {
@@ -521,8 +526,20 @@
 
         // A programmatic run executes SQL that the console wrote, a SELECT, so only a run that the user
         // started can hold a statement to confirm.
-        if (mode != RunMode.Tab && !await ConfirmDestructiveAsync(statements))
+        if (mode != RunMode.Data && !await ConfirmDestructiveAsync(statements))
             return;
+
+        // The grid edits and deletes rows of the data tab's table, by the primary key values of the
+        // result. That is correct only for the result of the data tab's own query. Other SQL can return
+        // rows of another table with the same column names, so the tab becomes a plain query tab.
+        // The query has a line break before WHERE and ORDER BY, and the editor can keep CRLF line ends.
+        if (mode != RunMode.Data && tab.DataContext is not null
+            && !(statements.Count == 1
+                && string.Equals(statements[0].ReplaceLineEndings("\n"), tab.DataSql, StringComparison.Ordinal)))
+        {
+            tab.LeaveDataMode();
+            tab.Title = TruncateTitle(tabSql);
+        }
 
         // The title names the tab, so keep it on the tab's own SQL rather than the selected fragment.
         if (tab.DataContext is null && selected is null)
@@ -636,7 +653,7 @@
             string.Join(' ', sql.Split((char[])['\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries)).Trim();
     }
 
-    private Task RefreshActiveDataAsync() => RunCoreAsync(RunMode.Tab);
+    private Task RefreshActiveDataAsync() => RunCoreAsync(RunMode.Data);
 
     /// <summary>Gets the next page of the shown result and adds its rows to the grid.</summary>
     private async Task FetchMoreAsync()
@@ -712,10 +729,11 @@
     private async Task RunDataQueryAsync(QueryTab tab, string sql)
     {
         tab.Sql = sql;
+        tab.DataSql = sql;
         await PersistTabsAsync();
         _hasSelection = false;
         StateHasChanged();
-        await RunCoreAsync(RunMode.Tab);
+        await RunCoreAsync(RunMode.Data);
     }
 
     private async Task OpenHistoryAsync()
@@ -806,6 +824,12 @@
 
         public TableDataContext? DataContext { get; set; }
 
+        /// <summary>
+        /// The <c>SELECT</c> that the console wrote for a data tab, with its filter and sort, or null.
+        /// The grid's row actions are correct only for the result of this statement.
+        /// </summary>
+        public string? DataSql { get; set; }
+
         /// <summary>The WHERE condition of a data tab, or null.</summary>
         public string? DataWhere { get; set; }
 
@@ -813,6 +837,16 @@
         public string? DataOrderBy { get; set; }
 
         public bool DataDescending { get; set; }
+
+        /// <summary>Makes the tab a plain query tab: no table, so no row actions and no server-side sort or filter.</summary>
+        public void LeaveDataMode()
+        {
+            DataContext = null;
+            DataSql = null;
+            DataWhere = null;
+            DataOrderBy = null;
+            DataDescending = false;
+        }
 
         public void ClearResults()
         {

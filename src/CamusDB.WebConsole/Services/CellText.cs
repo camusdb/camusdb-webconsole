@@ -1,4 +1,5 @@
 using System.Globalization;
+using CamusDB.WebConsole.Models;
 
 namespace CamusDB.WebConsole.Services;
 
@@ -23,4 +24,19 @@ public static class CellText
             _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "",
         };
     }
+
+    /// <summary>
+    /// The text that an editor of a value starts with: the edit dialog and the editor in a grid cell.
+    /// SQL <c>NULL</c> starts as empty text. A <c>JSONB</c> document starts indented, for the dialog's
+    /// multi-line field.
+    /// </summary>
+    public static string EditText(object? value) => value switch
+    {
+        null => "",
+        bool b => b ? "true" : "false",
+        JsonbText document => document.Indented(),
+        DateTime dt => dt.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+        DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "",
+    };
 }

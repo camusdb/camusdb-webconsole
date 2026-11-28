@@ -148,6 +148,9 @@ public static class SqlBuilder
         if (IsJsonbType(type))
             return JsonbLiteral(JsonbText.Compact(text));
 
+        if (IsDateTimeType(type) && TryParseDateTime(text, out DateTime utc))
+            return QuoteString(utc.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture));
+
         if (IsNumericType(type))
         {
             if (IsIntegerType(type))
@@ -489,10 +492,16 @@ public static class SqlBuilder
         return $"UPDATE {QuoteIdent(table)} SET {sets} WHERE {wheres}";
     }
 
+    /// <summary>
+    /// An <c>UPDATE</c> of the row with the primary key values <paramref name="whereValues"/>. With
+    /// <paramref name="returnRow"/>, the statement ends with <c>RETURNING *</c>, so the server sends the
+    /// row as it stored it: after type conversion and triggers.
+    /// </summary>
     public static string BuildUpdateFromText(
         string table,
         IReadOnlyList<(string Column, string? Text, string? Type, bool IsNull)> setValues,
-        IReadOnlyList<(string Column, object? Value)> whereValues)
+        IReadOnlyList<(string Column, object? Value)> whereValues,
+        bool returnRow = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
         if (setValues.Count == 0)
@@ -507,7 +516,8 @@ public static class SqlBuilder
                 ? $"{QuoteIdent(w.Column)} IS NULL"
                 : $"{QuoteIdent(w.Column)} = {FormatLiteral(w.Value)}"));
 
-        return $"UPDATE {QuoteIdent(table)} SET {sets} WHERE {wheres}";
+        string sql = $"UPDATE {QuoteIdent(table)} SET {sets} WHERE {wheres}";
+        return returnRow ? sql + " RETURNING *" : sql;
     }
 
     public static string BuildDelete(
@@ -603,8 +613,32 @@ public static class SqlBuilder
             return false;
         }
 
+        if (IsDateTimeType(type))
+        {
+            if (TryParseDateTime(trimmed, out _))
+                return true;
+            error = "Expected a date and time in UTC, for example 2026-01-02 03:04:05.";
+            return false;
+        }
+
         return true;
     }
+
+    /// <summary>DATETIME and its alias TIMESTAMP.</summary>
+    public static bool IsDateTimeType(string? type) =>
+        CanonicalType(type) == "DATETIME";
+
+    /// <summary>
+    /// Reads the text of a DATETIME value as UTC: the text the grid shows (<c>2026-01-02 03:04:05.000</c>),
+    /// ISO-8601, or a date only. A text with an offset changes to UTC. The server takes only ISO-8601
+    /// UTC text, so <see cref="FormatLiteralFromText"/> writes the value in that form.
+    /// </summary>
+    public static bool TryParseDateTime(string text, out DateTime utc) =>
+        DateTime.TryParse(
+            text.Trim(),
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out utc);
 
     public static bool IsNullable(ColumnSchemaInfo column)
     {
@@ -655,6 +689,10 @@ public static class SqlBuilder
     /// </summary>
     public static bool IsJsonbType(string? type) =>
         CanonicalType(type) == "JSONB";
+
+    /// <summary>BYTES and its alias BLOB. The grid shows such a value as hex (<c>0x…</c>).</summary>
+    public static bool IsBytesType(string? type) =>
+        CanonicalType(type) == "BYTES";
 
     /// <summary>
     /// The typed literal <c>JSONB '…'</c>. A plain text literal is also parsed as a document where a

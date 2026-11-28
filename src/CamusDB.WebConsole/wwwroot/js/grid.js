@@ -8,6 +8,10 @@
  *
  * The listeners are on the document, so they work for each grid that a tab renders later. A grid
  * registers itself with its data-grid-id after its first render.
+ *
+ * A data tab can also change a cell in place. A double-click, or Enter or F2 on the selected cell,
+ * asks the grid for an editor: an element with data-grid-editor. The grid keeps the edit on the
+ * server. This script sends the editor's value when Enter, Tab or a click outside ends the edit.
  */
 window.camusGrid = (function () {
   /** data-grid-id → DotNetObjectReference of the grid. */
@@ -104,8 +108,38 @@ window.camusGrid = (function () {
       .catch((error) => call(ref, "CopyFinished", format, false, errorText(error)));
   }
 
+  /** The cell editor that holds the element, or null. */
+  function editorOf(element) {
+    return element && element.closest ? element.closest("[data-grid-editor]") : null;
+  }
+
+  function commitEdit(editor, move) {
+    const ref = grids.get(editor.dataset.gridEditor);
+    if (ref) call(ref, "CommitEdit", editor.value, move);
+  }
+
+  /** Enter saves, Tab saves and selects the next cell, and Escape ends the edit without a save. */
+  function onEditorKey(e, editor) {
+    if (e.isComposing) return;
+
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (e.key === "Enter" && plain && !e.shiftKey) {
+      e.preventDefault();
+      commitEdit(editor, "stay");
+    } else if (e.key === "Tab" && plain) {
+      e.preventDefault();
+      commitEdit(editor, e.shiftKey ? "previous" : "next");
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      const ref = grids.get(editor.dataset.gridEditor);
+      if (ref) call(ref, "CancelEdit");
+    }
+  }
+
   document.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
+    // A click in the editor puts the cursor in its text, as in each other input.
+    if (editorOf(e.target)) return;
     const grid = gridOf(e.target);
     const cell = grid ? cellOf(e.target) : null;
     if (!cell) return;
@@ -151,12 +185,43 @@ window.camusGrid = (function () {
       e.clientX, e.clientY, window.innerWidth, window.innerHeight);
   });
 
+  document.addEventListener("dblclick", (e) => {
+    if (editorOf(e.target)) return;
+    const grid = gridOf(e.target);
+    const cell = grid ? cellOf(e.target) : null;
+    if (!cell) return;
+
+    e.preventDefault();
+    call(grid.ref, "BeginEdit", cell.row, cell.column);
+  });
+
+  // A click outside the editor ends the edit with a save. A focus that leaves the window does not: the
+  // editor gets the focus again when the window does.
+  document.addEventListener("focusout", (e) => {
+    const editor = editorOf(e.target);
+    if (!editor || !document.hasFocus()) return;
+    commitEdit(editor, "blur");
+  });
+
+  // The boolean editor is a select. A new choice saves at once.
+  document.addEventListener("change", (e) => {
+    const editor = editorOf(e.target);
+    if (editor && editor.tagName === "SELECT") commitEdit(editor, "stay");
+  });
+
   document.addEventListener("keydown", (e) => {
+    const editor = editorOf(e.target);
+    if (editor) {
+      onEditorKey(e, editor);
+      return;
+    }
+
     const grid = gridOf(e.target);
     if (!grid || e.target.matches("input, textarea, [contenteditable='true']")) return;
 
     const key = e.key.toLowerCase();
     const command = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
 
     if (command && key === "c") {
       if (grid.wrap.dataset.hasSelection !== "true") return;
@@ -167,6 +232,11 @@ window.camusGrid = (function () {
       call(grid.ref, "SelectAll");
     } else if (e.key === "Escape") {
       call(grid.ref, "Escape");
+    } else if ((e.key === "Enter" || e.key === "F2") && plain && e.target === grid.wrap) {
+      // Only on the grid itself: Enter on a row action button presses the button.
+      if (grid.wrap.dataset.hasSelection !== "true") return;
+      e.preventDefault();
+      call(grid.ref, "EditSelectedCell");
     }
   });
 
@@ -189,6 +259,26 @@ window.camusGrid = (function () {
     unregister(id) {
       grids.delete(id);
       if (drag && !document.contains(drag.wrap)) drag = null;
+    },
+
+    /** Puts the focus in the new cell editor, with its text selected, so that typing replaces it. */
+    focusEditor(id) {
+      const editor = document.querySelector(`[data-grid-editor="${id}"]`);
+      if (!editor) return;
+      editor.focus();
+      if (typeof editor.select === "function") editor.select();
+    },
+
+    /**
+     * Gives the focus back to the grid after an edit, so that the keys work on it again. Only when the
+     * focus is in the grid or nowhere: a click on another element keeps its focus.
+     */
+    focusGrid(id) {
+      const wrap = document.querySelector(`.results-grid-wrap[data-grid-id="${id}"]`);
+      if (!wrap) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !wrap.contains(active)) return;
+      wrap.focus({ preventScroll: true });
     },
   };
 })();

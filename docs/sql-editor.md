@@ -12,8 +12,9 @@ has its own title, timing and cancellable run.
 
 - On a line that ends with `;`, a cursor after the `;` selects the statement on that line, not the
   next statement.
-- When the console runs a tab again by itself, it runs the tab's own SQL. For example, a data tab runs
-  its SQL again after a row edit.
+- When the console runs a data tab again by itself, it runs the query that it wrote for the tab. It
+  does not run the text in the editor, which you can change after the last run. For example, a data
+  tab runs its query again after a save in the edit dialog.
 - Before a run that has a `DROP TABLE`, a `DROP DATABASE` or a `TRUNCATE`, the console asks for
   confirmation. The dialog lists each of these statements. A script asks one time, before its first
   statement runs. If you cancel, no statement runs.
@@ -39,8 +40,8 @@ the editor toolbar.
 - While a transaction is open, the toolbar shows its database and the number of statements in it.
   The footer shows *transaction open*.
 - The transaction belongs to the session, not to a tab. Each statement that the console runs for you
-  goes in it: the statements of each tab, the data tabs, *Load more*, the row edits and deletes in the
-  grid, and the schema dialogs. The schema tree and the completion list read outside the transaction.
+  goes in it: the statements of each tab, the data tabs, *Load more*, the cell edits, row edits and
+  deletes in the grid, and the schema dialogs. The schema tree and the completion list read outside the transaction.
 - Statements of the transaction run one at a time. A statement waits while another statement of the
   transaction runs.
 - To set the isolation level, run `SET TRANSACTION ISOLATION LEVEL …` as the first statement after
