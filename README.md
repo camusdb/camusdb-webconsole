@@ -46,7 +46,7 @@ The console opens at [http://localhost:8080](http://localhost:8080).
 | [SQL editor](docs/sql-editor.md) | Run statements and scripts, transactions, completion, query history |
 | [Results](docs/results.md) | The results grid, query plans, export |
 | [Schema browser](docs/schema-browser.md) | The schema tree, DDL dialogs, row editing |
-| [Administration](docs/administration.md) | Node stats and the other node views |
+| [Administration](docs/administration.md) | Node stats, activity (kill a transaction, cancel a query) and the other node views |
 | [Development](docs/development.md) | Project layout, publish scripts, implementation notes |
 | [SECURITY.md](SECURITY.md) | Network deployment, security controls, TLS |
 

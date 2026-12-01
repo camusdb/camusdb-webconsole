@@ -17,8 +17,8 @@
         <h1 class="admin-title">Administration</h1>
         <span class="admin-subtitle">
             @* The address is named only where the visitor could change it. See ConnectionFooter. *@
-            @(Session.EndpointLocked ? "This server" : Session.Endpoint) answers for itself — these
-            statements are node-local and never forward to the leader.
+            @(Session.EndpointLocked ? "This server" : Session.Endpoint) answers for itself. Each view
+            shows this node only, except the Cluster scope of Activity.
         </span>
     </div>
 
@@ -26,26 +26,6 @@
     {
         <div class="empty-state">
             Not connected. Open Configure from the query console and connect first.
-        </div>
-    }
-    else if (Session.AdminAccessProbed && !Session.HasAdminAccess && !Session.HasMonitorAccess)
-    {
-        <div class="admin-denied">
-            <MudAlert Severity="Severity.Warning" Dense="true">
-                <MudText Typo="Typo.body2">
-                    <b>@(string.IsNullOrEmpty(Session.User) ? "This session" : Session.User)</b> is not a
-                    superuser and does not hold MONITOR. With authentication enabled, every surface here except
-                    the Node tab requires a superuser. Engine metrics describe Raft topology and whole-node workload, statement
-                    statistics hold the SQL text of every user, index usage counts the whole node's
-                    workload, the variable list describes the node's whole security posture, and a
-                    backup covers every database on the node — none of it is scoped down by a
-                    per-database grant, so no grant short of a superuser account opens them.
-                </MudText>
-                <MudText Typo="Typo.body2" Class="mt-2">
-                    The Node tab (disk, CPU and memory of the node) opens with
-                    <code>GRANT MONITOR ON *.* TO user</code>. Connect again after the grant.
-                </MudText>
-            </MudAlert>
         </div>
     }
     else
@@ -66,17 +46,42 @@
         @if (MonitorOnly)
         {
             <MudAlert Severity="Severity.Info" Dense="true" Class="admin-alert">
-                This account is not a superuser. It holds the MONITOR privilege, which opens the Node tab
-                only.
+                This account is not a superuser. It holds the MONITOR privilege, which opens the Node tab.
+                The Activity tab shows the statements and transactions of this account only.
+            </MudAlert>
+        }
+        else if (ActivityOnly)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="admin-alert">
+                <b>@(string.IsNullOrEmpty(Session.User) ? "This session" : Session.User)</b> is not a superuser
+                and does not hold MONITOR, so only the Activity tab is open. It shows the statements and
+                transactions of this account only. With authentication on, the other tabs need a superuser:
+                engine metrics describe the Raft topology and the workload of the whole node, statement
+                statistics hold the SQL text of every user, index usage counts the workload of the whole node,
+                the variable list describes the security of the node, and a backup covers each database on the
+                node. No per-database grant opens them. The Node tab (disk, CPU and memory of the node)
+                opens with <code>GRANT MONITOR ON *.* TO user</code>. Connect again after the grant.
             </MudAlert>
         }
 
         @* The node stats call is cheap (the server reads cached values), so the panel stays mounted. *@
-        <div class="admin-pane @(CurrentTab == AdminTab.Node ? null : "admin-pane-hidden")">
-            <NodeStatsPanel />
-        </div>
+        @if (!ActivityOnly)
+        {
+            <div class="admin-pane @(CurrentTab == AdminTab.Node ? null : "admin-pane-hidden")">
+                <NodeStatsPanel />
+            </div>
+        }
 
-        @if (!MonitorOnly)
+        @* Mounted when it opens: each reading runs two statements, and a cluster reading asks each node.
+           Once open, it stays mounted, so switching tabs keeps its scope and filters. *@
+        @if (_activityOpened || CurrentTab == AdminTab.Activity)
+        {
+            <div class="admin-pane @(CurrentTab == AdminTab.Activity ? null : "admin-pane-hidden")">
+                <ActivityPanel />
+            </div>
+        }
+
+        @if (!MonitorOnly && !ActivityOnly)
         {
             @* Both panels stay mounted: switching tabs must not throw away the engine-stats baseline. *@
             <div class="admin-pane @(CurrentTab == AdminTab.EngineStats ? null : "admin-pane-hidden")">
@@ -88,13 +93,13 @@
         }
         @* Mounted lazily, like Backups: each one runs a statement when it opens. Once open, they stay
            mounted, so switching tabs keeps their baselines. *@
-        @if (_statementsOpened && !MonitorOnly)
+        @if (_statementsOpened && AllTabs)
         {
             <div class="admin-pane @(CurrentTab == AdminTab.Statements ? null : "admin-pane-hidden")">
                 <StatementStatsPanel />
             </div>
         }
-        @if (_indexUsageOpened && !MonitorOnly)
+        @if (_indexUsageOpened && AllTabs)
         {
             <div class="admin-pane @(CurrentTab == AdminTab.IndexUsage ? null : "admin-pane-hidden")">
                 <IndexUsagePanel />
@@ -102,7 +107,7 @@
         }
         @* Mounted lazily: listing the catalog is a real HTTP call, and it must not fire for someone
            who never opens the tab. *@
-        @if (_backupsOpened && !MonitorOnly)
+        @if (_backupsOpened && AllTabs)
         {
             <div class="admin-pane @(CurrentTab == AdminTab.Backups ? null : "admin-pane-hidden")">
                 <BackupsPanel />
@@ -115,6 +120,7 @@
     private enum AdminTab
     {
         Node,
+        Activity,
         EngineStats,
         Statements,
         IndexUsage,
@@ -123,9 +129,15 @@
     }
 
     private static readonly AdminTab[] Tabs =
-        [AdminTab.Node, AdminTab.EngineStats, AdminTab.Statements, AdminTab.IndexUsage, AdminTab.Variables, AdminTab.Backups];
+        [AdminTab.Node, AdminTab.Activity, AdminTab.EngineStats, AdminTab.Statements, AdminTab.IndexUsage, AdminTab.Variables, AdminTab.Backups];
 
-    private static readonly AdminTab[] MonitorTabs = [AdminTab.Node];
+    private static readonly AdminTab[] MonitorTabs = [AdminTab.Node, AdminTab.Activity];
+
+    /// <summary>
+    /// The tab of each user. The statements of Activity need no privilege: the server shows a user who
+    /// is not a superuser only the rows of that user.
+    /// </summary>
+    private static readonly AdminTab[] ActivityTabs = [AdminTab.Activity];
 
     private AdminTab _tab = AdminTab.Node;
 
@@ -135,10 +147,20 @@
     /// </summary>
     private bool MonitorOnly => Session.AdminAccessProbed && !Session.HasAdminAccess && Session.HasMonitorAccess;
 
-    private AdminTab[] VisibleTabs => MonitorOnly ? MonitorTabs : Tabs;
+    /// <summary>
+    /// True when the session is not a superuser and does not hold MONITOR. Only the Activity tab is
+    /// open to it.
+    /// </summary>
+    private bool ActivityOnly => Session.AdminAccessProbed && !Session.HasAdminAccess && !Session.HasMonitorAccess;
 
-    /// <summary>The selected tab, or Node when the selected tab is not open to this session.</summary>
-    private AdminTab CurrentTab => VisibleTabs.Contains(_tab) ? _tab : AdminTab.Node;
+    /// <summary>True when each tab is open to the session.</summary>
+    private bool AllTabs => !MonitorOnly && !ActivityOnly;
+
+    private AdminTab[] VisibleTabs => MonitorOnly ? MonitorTabs : ActivityOnly ? ActivityTabs : Tabs;
+
+    /// <summary>The selected tab, or the first open tab when the selected tab is not open to this session.</summary>
+    private AdminTab CurrentTab => VisibleTabs.Contains(_tab) ? _tab : VisibleTabs[0];
+    private bool _activityOpened;
     private bool _statementsOpened;
     private bool _indexUsageOpened;
     private bool _backupsOpened;
@@ -151,7 +173,9 @@
     {
         _tab = tab;
 
-        if (tab == AdminTab.Statements)
+        if (tab == AdminTab.Activity)
+            _activityOpened = true;
+        else if (tab == AdminTab.Statements)
             _statementsOpened = true;
         else if (tab == AdminTab.IndexUsage)
             _indexUsageOpened = true;
@@ -162,6 +186,7 @@
     private static string Title(AdminTab tab) => tab switch
     {
         AdminTab.Node => "Node",
+        AdminTab.Activity => "Activity",
         AdminTab.EngineStats => "Engine stats",
         AdminTab.Statements => "Statements",
         AdminTab.IndexUsage => "Index usage",

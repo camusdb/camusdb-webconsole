@@ -35,7 +35,10 @@ public enum TransactionScope
     /// <summary>Schema DDL. The cluster setting <c>transactional_ddl_enabled</c> decides.</summary>
     SchemaDdl,
 
-    /// <summary>Users, grants, cluster settings and <c>CANCEL QUERY</c>. They always commit at once.</summary>
+    /// <summary>
+    /// Users, grants, <c>FLUSH</c>, cluster settings, <c>CANCEL QUERY</c>, <c>KILL TRANSACTION</c> and
+    /// <c>COMMENT ON DATABASE</c>. They always commit at once.
+    /// </summary>
     Server,
 }
 
@@ -360,12 +363,14 @@ public static class SqlScript
     /// <summary>
     /// How CamusDB runs <paramref name="sql"/> inside an explicit transaction.
     /// <list type="bullet">
-    /// <item><see cref="TransactionScope.Server"/>: users, grants, cluster settings and
-    /// <c>CANCEL QUERY</c>. The server runs them outside every transaction, so they commit at once.</item>
+    /// <item><see cref="TransactionScope.Server"/>: users, grants, <c>FLUSH PRIVILEGES</c>,
+    /// <c>FLUSH SESSIONS</c>, cluster settings, <c>CANCEL QUERY</c>, <c>KILL TRANSACTION</c> and
+    /// <c>COMMENT ON DATABASE</c>. The server runs them outside every transaction (its
+    /// <c>StatementScope.IsDatabaseScopedMutation</c>), so they commit at once.</item>
     /// <item><see cref="TransactionScope.SchemaDdl"/>: schema DDL. With the cluster setting
-    /// <c>transactional_ddl_enabled</c> off, the server commits each statement at once in an internal
-    /// transaction of its own. With the setting on, the statement commits and rolls back with the
-    /// transaction, or the server refuses it with <c>CADB0538</c>.</item>
+    /// <c>transactional_ddl_enabled</c> on (the default), the statement commits and rolls back with the
+    /// transaction, or the server refuses it with <c>CADB0538</c>. With the setting off, the server
+    /// commits each statement at once in an internal transaction of its own.</item>
     /// <item><see cref="TransactionScope.Transaction"/>: each other statement.</item>
     /// </list>
     /// </summary>
@@ -376,16 +381,20 @@ public static class SqlScript
             return TransactionScope.Transaction;
 
         string second = words.Count > 1 ? words[1] : "";
+        string third = words.Count > 2 ? words[2] : "";
 
         return words[0] switch
         {
             "GRANT" or "REVOKE" => TransactionScope.Server,
             "CREATE" or "ALTER" or "DROP" => second == "USER" ? TransactionScope.Server : TransactionScope.SchemaDdl,
-            "RENAME" or "COMMENT" or "TRUNCATE" => TransactionScope.SchemaDdl,
-            "SET" or "RESET" => words.Count == 3 && second == "CLUSTER" && words[2] == "SETTING"
+            "COMMENT" => second == "ON" && third == "DATABASE" ? TransactionScope.Server : TransactionScope.SchemaDdl,
+            "RENAME" or "TRUNCATE" => TransactionScope.SchemaDdl,
+            "SET" or "RESET" => second == "CLUSTER" && third == "SETTING"
                 ? TransactionScope.Server
                 : TransactionScope.Transaction,
+            "FLUSH" => second is "PRIVILEGES" or "SESSIONS" ? TransactionScope.Server : TransactionScope.Transaction,
             "CANCEL" => second == "QUERY" ? TransactionScope.Server : TransactionScope.Transaction,
+            "KILL" => second == "TRANSACTION" ? TransactionScope.Server : TransactionScope.Transaction,
             _ => TransactionScope.Transaction,
         };
     }

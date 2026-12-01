@@ -1,0 +1,590 @@
+@using System.Globalization
+@using CamusDB.Client
+@inject AdminService Admin
+@inject CamusSessionService Session
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@implements IAsyncDisposable
+
+<div class="admin-panel">
+    <div class="admin-controls">
+        <MudTextField T="string"
+                      Value="_filter"
+                      ValueChanged="OnFilterChanged"
+                      Label="Filter"
+                      Placeholder="orders"
+                      Variant="Variant.Outlined"
+                      Margin="Margin.Dense"
+                      Immediate="true"
+                      Clearable="true"
+                      Class="admin-pattern-field"
+                      HelperText="Text in the SQL, the user, the database, the client or the id." />
+
+        <MudSelect T="bool"
+                   Value="_cluster"
+                   ValueChanged="OnScopeChanged"
+                   Label="Scope"
+                   Variant="Variant.Outlined"
+                   Margin="Margin.Dense"
+                   Class="admin-select-field">
+            <MudSelectItem Value="false">This node</MudSelectItem>
+            <MudSelectItem Value="true">Cluster (every node)</MudSelectItem>
+        </MudSelect>
+
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="_busy"
+                   OnClick="() => RefreshAsync()">
+            @(_busy ? "Reading…" : "Take reading")
+        </MudButton>
+
+        <MudSwitch T="bool"
+                   Value="_autoRefresh"
+                   ValueChanged="OnAutoRefreshChanged"
+                   Color="Color.Primary"
+                   Label="@($"Auto every {AutoRefreshSeconds}s")" />
+
+        <MudSwitch T="bool"
+                   Value="_onlyIdleWithLocks"
+                   ValueChanged="OnOnlyIdleWithLocksChanged"
+                   Color="Color.Primary"
+                   Label="Only idle transactions that hold locks" />
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="admin-alert">@_error</MudAlert>
+    }
+
+    @if (_current is { Errors.Count: > 0 })
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="admin-alert">
+            @_current.Errors.Count node@(_current.Errors.Count == 1 ? "" : "s") did not answer, so the lists can be
+            incomplete:
+            <ul class="node-errors">
+                @foreach (ActivityNodeError nodeError in _current.Errors)
+                {
+                    <li><code>@nodeError.Node</code>@nodeError.Error</li>
+                }
+            </ul>
+        </MudAlert>
+    }
+
+    <div class="results-toolbar">
+        @if (_current is null)
+        {
+            <span>No reading yet.</span>
+        }
+        else
+        {
+            <span>@Count(_transactions.Count, _current.Transactions.Count, "open transaction")</span>
+            <span>@Count(_statements.Count, _current.Statements.Count, "running statement")</span>
+            <span>read at @_current.TakenAtUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)</span>
+            @if (Session.IsSuperuser == false)
+            {
+                <span>only the rows of @(string.IsNullOrEmpty(Session.User) ? "this account" : Session.User)</span>
+            }
+            <span class="results-table-badge">@(_current.Cluster ? "cluster" : NodeLabel)</span>
+        }
+    </div>
+
+    <div class="results-grid-wrap">
+        @if (_current is null)
+        {
+            <div class="empty-state">Take a reading to see the open transactions and the running statements.</div>
+        }
+        else
+        {
+            <h2 class="activity-heading">Open transactions</h2>
+            @if (_current.Transactions.Count == 0)
+            {
+                <div class="empty-state">No explicit transaction is open.</div>
+            }
+            else if (_transactions.Count == 0)
+            {
+                <div class="empty-state">No transaction matches the filters.</div>
+            }
+            else
+            {
+                <table class="results-table activity-table">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th>transaction<span class="col-type">node · transport</span></th>
+                            <th>user<span class="col-type">client</span></th>
+                            <th>database</th>
+                            <th>state</th>
+                            <th>age</th>
+                            <th>idle</th>
+                            <th>keys written</th>
+                            <th>DDL lock</th>
+                            <th>isolation<span class="col-type">locking · mode</span></th>
+                            <th>last SQL</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (ActivityTransactionRow row in _transactions)
+                        {
+                            bool own = IsOwn(row);
+                            <tr class="@(row.IdleWithLocks ? "activity-holds" : null)">
+                                <td class="activity-action">
+                                    <MudTooltip Text="@KillTooltip(row, own)">
+                                        <MudIconButton Icon="@Icons.Material.Filled.Cancel"
+                                                       Size="Size.Small"
+                                                       Color="Color.Error"
+                                                       Disabled="@(own || _action is not null)"
+                                                       aria-label="Kill transaction"
+                                                       OnClick="() => KillAsync(row)" />
+                                    </MudTooltip>
+                                </td>
+                                <td>
+                                    <span class="activity-id">@row.TransactionId</span>
+                                    @if (own)
+                                    {
+                                        <span class="activity-badge">this console</span>
+                                    }
+                                    <span class="col-type">@row.Node · @row.Transport</span>
+                                </td>
+                                <td>
+                                    <span class="@(row.UserName is null ? "cell-null" : null)">@(row.UserName ?? "NULL")</span>
+                                    <span class="col-type">@row.ClientAddress</span>
+                                </td>
+                                <td>@row.Database</td>
+                                <td>
+                                    <span class="activity-state activity-state-@row.State">@row.State</span>
+                                    @if (row.IdleWithLocks)
+                                    {
+                                        <span class="activity-badge activity-badge-warn">holds locks</span>
+                                    }
+                                </td>
+                                <td class="cell-number" title="@($"Started at {row.StartedAt}")">@FormatDuration(row.AgeMs)</td>
+                                <td class="@(row.State == "idle" ? "cell-number" : "cell-number cell-null")">@(row.State == "idle" ? FormatDuration(row.IdleMs) : "—")</td>
+                                <td class="@(row.ModifiedKeys > 0 ? "cell-number cell-delta" : "cell-number")">@row.ModifiedKeys.ToString("N0", CultureInfo.InvariantCulture)</td>
+                                <td class="@(row.HoldsDdlLock ? "cell-delta" : "cell-null")">@(row.HoldsDdlLock ? "held" : "—")</td>
+                                <td>
+                                    @row.Isolation
+                                    <span class="col-type">@row.Locking · @row.Mode</span>
+                                </td>
+                                <td>
+                                    @if (row.LastSql is null)
+                                    {
+                                        <span class="cell-null">NULL</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="stmt-sql" title="@row.LastSql">@row.LastSql</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            <h2 class="activity-heading">Running statements</h2>
+            @if (_current.Statements.Count == 0)
+            {
+                <div class="empty-state">
+                    No statement runs now. With <code>query_activity_enabled</code> off, the server lists no
+                    statement.
+                </div>
+            }
+            else if (_statements.Count == 0)
+            {
+                <div class="empty-state">No statement matches the filter.</div>
+            }
+            else
+            {
+                <table class="results-table activity-table">
+                    <thead>
+                        <tr>
+                            <th></th>
+                            <th>query<span class="col-type">node · transport</span></th>
+                            <th>user<span class="col-type">client</span></th>
+                            <th>database</th>
+                            <th>kind<span class="col-type">phase</span></th>
+                            <th>elapsed</th>
+                            <th>rows returned</th>
+                            <th>transaction</th>
+                            <th>SQL</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (ActivityStatementRow row in _statements)
+                        {
+                            bool own = IsOwn(row);
+                            <tr>
+                                <td class="activity-action">
+                                    <MudTooltip Text="@CancelTooltip(row)">
+                                        <MudIconButton Icon="@Icons.Material.Filled.StopCircle"
+                                                       Size="Size.Small"
+                                                       Color="Color.Warning"
+                                                       Disabled="@(!row.Cancellable || row.CancelRequested || _action is not null)"
+                                                       aria-label="Cancel query"
+                                                       OnClick="() => CancelAsync(row)" />
+                                    </MudTooltip>
+                                </td>
+                                <td>
+                                    <span class="activity-id">@row.QueryId</span>
+                                    @if (row.CancelRequested)
+                                    {
+                                        <span class="activity-badge">cancel requested</span>
+                                    }
+                                    <span class="col-type">@row.Node · @row.Transport</span>
+                                </td>
+                                <td>
+                                    <span class="@(row.UserName is null ? "cell-null" : null)">@(row.UserName ?? "NULL")</span>
+                                    <span class="col-type">@row.ClientAddress</span>
+                                </td>
+                                <td>@row.Database</td>
+                                <td>
+                                    @row.Kind
+                                    <span class="col-type">@row.Phase</span>
+                                </td>
+                                <td class="cell-number" title="@($"Started at {row.StartedAt}")">@FormatDuration(row.ElapsedMs)</td>
+                                <td class="cell-number">@row.RowsReturned.ToString("N0", CultureInfo.InvariantCulture)</td>
+                                <td>
+                                    @if (row.TransactionHandle is null)
+                                    {
+                                        <span class="cell-null">autocommit</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="activity-id">@row.TransactionHandle</span>
+                                        @if (own)
+                                        {
+                                            <span class="activity-badge">this console</span>
+                                        }
+                                        <span class="col-type">@row.Isolation</span>
+                                    }
+                                </td>
+                                <td><span class="stmt-sql" title="@row.Sql">@row.Sql</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    </div>
+
+    <div class="admin-note">
+        An open transaction can hold row locks and, with <code>transactional_ddl_enabled</code>, the DDL
+        lock of its database, also while it waits for its client. <i>holds locks</i> marks such an idle
+        transaction. <b>Kill</b> runs <code>KILL TRANSACTION</code>: CamusDB rolls the transaction back and
+        releases its locks, and its client gets <code>CADB0565</code>. <b>Cancel</b> runs
+        <code>CANCEL QUERY</code>, which stops a read at its next row. A cancel cannot stop a write or a
+        schema change. A user who is not a superuser sees and ends only that user's own rows.
+    </div>
+</div>
+
+@code {
+    private const int AutoRefreshSeconds = 5;
+
+    private bool _cluster;
+    private string _filter = "";
+    private bool _onlyIdleWithLocks;
+    private bool _busy;
+    private bool _autoRefresh;
+    private string? _error;
+
+    /// <summary>The id of the kill or cancel that runs now, or null. One action runs at a time.</summary>
+    private string? _action;
+
+    private ActivitySnapshot? _current;
+    private List<ActivityTransactionRow> _transactions = [];
+    private List<ActivityStatementRow> _statements = [];
+
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource? _autoCts;
+
+    private string NodeLabel =>
+        _current?.Transactions.Select(r => r.Node)
+            .Concat(_current.Statements.Select(r => r.Node))
+            .FirstOrDefault(n => n.Length > 0) ?? "this node";
+
+    protected override async Task OnInitializedAsync() => await RefreshAsync();
+
+    private async Task RefreshAsync()
+    {
+        if (_busy)
+            return;
+
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            _current = await Admin.LoadActivityAsync(_cluster);
+            BuildRows();
+        }
+        catch (Exception ex)
+        {
+            _error = Describe(ex);
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private void BuildRows()
+    {
+        if (_current is null)
+        {
+            _transactions = [];
+            _statements = [];
+            return;
+        }
+
+        string filter = _filter.Trim();
+
+        IEnumerable<ActivityTransactionRow> transactions = _current.Transactions;
+        if (_onlyIdleWithLocks)
+            transactions = transactions.Where(t => t.IdleWithLocks);
+        if (filter.Length > 0)
+        {
+            transactions = transactions.Where(t =>
+                Matches(filter, t.TransactionId, t.LastSql, t.UserName, t.Database, t.ClientAddress, t.Node));
+        }
+
+        IEnumerable<ActivityStatementRow> statements = _current.Statements;
+        if (filter.Length > 0)
+        {
+            statements = statements.Where(s =>
+                Matches(filter, s.QueryId, s.Sql, s.UserName, s.Database, s.ClientAddress, s.Node, s.TransactionHandle));
+        }
+
+        _transactions = transactions.ToList();
+        _statements = statements.ToList();
+    }
+
+    private static bool Matches(string filter, params string?[] values) =>
+        values.Any(v => v is not null && v.Contains(filter, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>True for the console's own transaction. The console ends it with ROLLBACK, not with a kill.</summary>
+    private bool IsOwn(ActivityTransactionRow row) =>
+        Session.TransactionHandle is { } handle && string.Equals(row.Handle, handle, StringComparison.Ordinal);
+
+    private bool IsOwn(ActivityStatementRow row) =>
+        Session.TransactionHandle is { } handle && string.Equals(row.TransactionHandle, handle, StringComparison.Ordinal);
+
+    private static string KillTooltip(ActivityTransactionRow row, bool own) =>
+        own
+            ? "This is the console's own transaction. Run COMMIT or ROLLBACK in the editor to end it."
+            : row.State == "killing"
+                ? "A kill ended this transaction, and its rollback waits for a statement. Kill it again to see whether the rollback ended."
+                : "Kill this transaction: CamusDB rolls it back and releases its locks.";
+
+    private static string CancelTooltip(ActivityStatementRow row) =>
+        row.CancelRequested
+            ? "A cancel is requested. The statement stops when it reads its next row."
+            : row.Cancellable
+                ? "Cancel this query. It stops at its next row."
+                : "A cancel stops reads only. This statement is a write or a schema change, or its parse has not ended yet.";
+
+    private async Task KillAsync(ActivityTransactionRow row)
+    {
+        List<string> items = [$"User: {row.UserName ?? "NULL"}, database: {row.Database}, state: {row.State}"];
+        if (row.LastSql is not null)
+            items.Add($"Last SQL: {row.LastSql}");
+
+        bool confirmed = await ConfirmAsync(
+            "Kill transaction",
+            $"Kill transaction {row.TransactionId}? CamusDB rolls it back and releases its locks. Its client gets "
+            + "CADB0565 on its next statement and on its COMMIT.",
+            items,
+            "Kill transaction");
+        if (!confirmed)
+            return;
+
+        await RunActionAsync(
+            row.TransactionId,
+            () => Admin.KillTransactionAsync(row.TransactionId),
+            $"Transaction {row.TransactionId} is killed and rolled back.",
+            DescribeKillFailure);
+    }
+
+    private async Task CancelAsync(ActivityStatementRow row)
+    {
+        bool confirmed = await ConfirmAsync(
+            "Cancel query",
+            $"Cancel query {row.QueryId}? The statement stops at its next row, and its client gets CADB0554. "
+            + "The rows that the client read before the cancel stay valid.",
+            [row.Sql],
+            "Cancel query");
+        if (!confirmed)
+            return;
+
+        await RunActionAsync(
+            row.QueryId,
+            () => Admin.CancelQueryAsync(row.QueryId),
+            $"Query {row.QueryId} is cancelled. It stops at its next row.",
+            DescribeCancelFailure);
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string message, IReadOnlyList<string> items, string confirmText)
+    {
+        DialogParameters<ConfirmDialog> parameters = new()
+        {
+            { x => x.Message, message },
+            { x => x.Items, items },
+            { x => x.ConfirmText, confirmText },
+            { x => x.CancelText, "Close" },
+            { x => x.ConfirmColor, Color.Error },
+        };
+
+        DialogOptions options = new() { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Small, FullWidth = true };
+        IDialogReference dialog = await DialogService.ShowAsync<ConfirmDialog>(title, parameters, options);
+        DialogResult? result = await dialog.Result;
+        return result is { Canceled: false };
+    }
+
+    /// <summary>
+    /// Runs a kill or a cancel, tells the outcome, and takes a reading again, because the action
+    /// changes the lists.
+    /// </summary>
+    private async Task RunActionAsync(
+        string id,
+        Func<Task> action,
+        string success,
+        Func<CamusException, (string Message, Severity Severity)> describeFailure)
+    {
+        _action = id;
+        StateHasChanged();
+
+        try
+        {
+            await action();
+            Snackbar.Add(success, Severity.Success);
+        }
+        catch (CamusException ex)
+        {
+            (string message, Severity severity) = describeFailure(ex);
+            Snackbar.Add($"[{ex.Code}] {message}", severity);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _action = null;
+        }
+
+        await RefreshAsync();
+    }
+
+    /// <summary>The codes of <c>KILL TRANSACTION</c>, from the server's docs/query-activity.md.</summary>
+    private static (string Message, Severity Severity) DescribeKillFailure(CamusException ex) => ex.Code switch
+    {
+        "CADB0566" => ("No open transaction has this id now. The transaction ended, or it belongs to another user.", Severity.Warning),
+        "CADB0568" => ("The kill is in effect, but the rollback has not ended yet. A statement of the transaction "
+            + "still runs, or the rollback is in progress. Kill the transaction again to see whether the rollback ended.", Severity.Info),
+        "CADB0569" => ("The kill is in effect, but the rollback failed. The transaction cannot commit. The storage "
+            + "node releases its locks when the session of the transaction there expires.", Severity.Error),
+        "CADB0501" => ($"The transaction did not end with the kill. {CamusSessionService.Describe(ex)}", Severity.Warning),
+        "CADB0567" => ("The node that owns the transaction did not answer. The transaction can still be open. Kill it again.", Severity.Error),
+        _ => (CamusSessionService.Describe(ex), Severity.Error),
+    };
+
+    /// <summary>The codes of <c>CANCEL QUERY</c>, from the server's docs/query-activity.md.</summary>
+    private static (string Message, Severity Severity) DescribeCancelFailure(CamusException ex) => ex.Code switch
+    {
+        "CADB0551" => ("No running query has this id now. The query ended, or it belongs to another user.", Severity.Warning),
+        "CADB0552" => ("A cancel stops reads only. This statement is a write or a schema change, or its parse has not ended yet.", Severity.Warning),
+        "CADB0553" => ("The node that owns the statement did not answer. The statement can still run. Cancel it again.", Severity.Error),
+        _ => (CamusSessionService.Describe(ex), Severity.Error),
+    };
+
+    private async Task OnScopeChanged(bool cluster)
+    {
+        _cluster = cluster;
+        _current = null;
+        BuildRows();
+        await RefreshAsync();
+    }
+
+    private void OnFilterChanged(string? filter)
+    {
+        _filter = filter ?? "";
+        BuildRows();
+    }
+
+    private void OnOnlyIdleWithLocksChanged(bool enabled)
+    {
+        _onlyIdleWithLocks = enabled;
+        BuildRows();
+    }
+
+    private async Task OnAutoRefreshChanged(bool enabled)
+    {
+        _autoRefresh = enabled;
+
+        await StopAutoRefreshAsync();
+
+        if (!enabled)
+            return;
+
+        _autoCts = new CancellationTokenSource();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(AutoRefreshSeconds));
+        _ = RunAutoRefreshAsync(_timer, _autoCts.Token);
+    }
+
+    private async Task RunAutoRefreshAsync(PeriodicTimer timer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                // A reading does not run while a kill or a cancel waits for its answer.
+                if (_action is null)
+                    await InvokeAsync(RefreshAsync);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Switched off, or the circuit ends.
+        }
+    }
+
+    private async Task StopAutoRefreshAsync()
+    {
+        if (_autoCts is not null)
+        {
+            await _autoCts.CancelAsync();
+            _autoCts.Dispose();
+            _autoCts = null;
+        }
+
+        _timer?.Dispose();
+        _timer = null;
+    }
+
+    public async ValueTask DisposeAsync() => await StopAutoRefreshAsync();
+
+    private static string Describe(Exception ex) =>
+        ex is CamusException camus ? $"[{camus.Code}] {CamusSessionService.Describe(camus)}" : ex.Message;
+
+    private static string Count(int shown, int total, string noun)
+    {
+        string text = $"{shown.ToString("N0", CultureInfo.InvariantCulture)} {noun}{(shown == 1 ? "" : "s")}";
+        return shown == total ? text : $"{text} of {total.ToString("N0", CultureInfo.InvariantCulture)}";
+    }
+
+    private static string FormatDuration(double ms)
+    {
+        if (ms < 1000)
+            return $"{ms.ToString("0", CultureInfo.InvariantCulture)} ms";
+
+        TimeSpan span = TimeSpan.FromMilliseconds(ms);
+        if (span.TotalMinutes < 1)
+            return $"{span.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s";
+        if (span.TotalHours < 1)
+            return $"{span.Minutes} m {span.Seconds:00} s";
+
+        return $"{(int)span.TotalHours} h {span.Minutes:00} m";
+    }
+}

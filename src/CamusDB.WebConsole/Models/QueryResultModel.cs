@@ -46,6 +46,12 @@ public sealed class QueryResultModel
 
     public string? Message { get; init; }
 
+    /// <summary>
+    /// The warning that the server sent with a statement that succeeded, or null. An example is an
+    /// <c>AS OF SYSTEM TIME</c> copy that copied no rows: the history at that time can be gone.
+    /// </summary>
+    public string? Warning { get; init; }
+
     /// <summary>The plan an EXPLAIN statement returned, read from <see cref="Rows"/>. Null for every other statement.</summary>
     public QueryPlanModel? Plan { get; init; }
 

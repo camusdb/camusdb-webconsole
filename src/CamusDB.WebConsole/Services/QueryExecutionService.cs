@@ -469,9 +469,9 @@ public sealed class QueryExecutionService
                 + "Other sessions and the schema tree see it after COMMIT.",
             false => "CamusDB commits this statement at once, also in a transaction, so a ROLLBACK does not undo it. "
                 + "The cluster setting transactional_ddl_enabled makes schema DDL part of the transaction.",
-            null => "If the cluster setting transactional_ddl_enabled is off, CamusDB commits this statement at once, "
-                + "so a ROLLBACK does not undo it. If the setting is on, the change is part of the transaction, "
-                + "and the schema tree shows it after COMMIT.",
+            null => "If the cluster setting transactional_ddl_enabled is on (the default), the change is part of "
+                + "the transaction, and the schema tree shows it after COMMIT. If the setting is off, CamusDB "
+                + "commits this statement at once, so a ROLLBACK does not undo it.",
         },
         _ => null,
     };
@@ -661,6 +661,9 @@ public sealed class QueryExecutionService
             RowsAffected = writeReturning is not null ? reader.RecordsAffected : null,
             Truncated = truncated,
             MaxRows = maxRows,
+            // The server sends a warning with a write, such as INSERT … SELECT … AS OF SYSTEM TIME …
+            // RETURNING that copied no rows. A read has none.
+            Warning = reader.Warning,
             ExecuteDuration = execute.Elapsed,
             TotalDuration = total.Elapsed,
             Message = message,
@@ -670,6 +673,10 @@ public sealed class QueryExecutionService
         };
     }
 
+    /// <summary>
+    /// Runs a statement that returns no rows. For <c>CREATE TABLE … AS SELECT</c>, the row count is the
+    /// rows that the statement copied. Each other DDL statement gives 0.
+    /// </summary>
     /// <param name="note">A sentence that the message adds after the row count, or null.</param>
     private static async Task<QueryResultModel> ExecuteNonQueryAsync(
         CamusCommand command,
@@ -690,6 +697,7 @@ public sealed class QueryExecutionService
             ExecuteDuration = execute.Elapsed,
             TotalDuration = total.Elapsed,
             Message = $"Statement completed. Rows affected: {affected}." + (note is null ? "" : " " + note),
+            Warning = command.LastWarning,
         };
     }
 

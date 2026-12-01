@@ -1,8 +1,8 @@
 # CamusDB Web Console
 
 A web UI for [CamusDB](https://github.com/camusdb/camusdb): a SQL editor with completion and query
-plans, a schema explorer, data editing, CSV and JSON export, and the administration views (engine
-stats, statement statistics, index usage, variables and backups).
+plans, a schema explorer, data editing, CSV and JSON export, and the administration views (activity
+with kill and cancel, engine stats, statement statistics, index usage, variables and backups).
 
 ## Install
 

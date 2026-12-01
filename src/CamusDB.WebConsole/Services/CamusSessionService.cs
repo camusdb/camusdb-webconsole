@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using CamusDB.Client;
 using CamusDB.WebConsole.Models;
 using CamusDB.WebConsole.Options;
@@ -262,10 +263,11 @@ public sealed class CamusSessionService : IAsyncDisposable
     public bool HasMonitorAccess { get; private set; }
 
     /// <summary>
-    /// True when the administration views are worth offering — see <see cref="AdminAccessProbed"/>.
-    /// A MONITOR account gets the page with the Node tab only.
+    /// True when the administration page is worth offering. Each connected user gets it: the Activity
+    /// tab shows any user that user's own statements and transactions. A MONITOR account also gets the
+    /// Node tab, and a superuser gets each tab. See <see cref="AdminAccessProbed"/>.
     /// </summary>
-    public bool ShowAdministration => IsConnected && (HasAdminAccess || HasMonitorAccess || !AdminAccessProbed);
+    public bool ShowAdministration => IsConnected;
 
     public string? LastError => _lastError;
 
@@ -323,6 +325,16 @@ public sealed class CamusSessionService : IAsyncDisposable
 
     /// <summary>The open transaction, or null. Statements that run in it hold <see cref="TransactionGate"/>.</summary>
     internal CamusTransaction? Transaction => _transaction;
+
+    /// <summary>
+    /// The handle <c>{pt}.{counter}</c> of the open transaction, or null. <c>SHOW QUERIES</c> gives it
+    /// as <c>transaction_id</c>, and the <c>transaction_id</c> of <c>SHOW TRANSACTIONS</c> ends with
+    /// <c>-t{pt}.{counter}</c>. The Activity tab uses it to mark the console's own transaction.
+    /// </summary>
+    public string? TransactionHandle =>
+        _transaction is { } transaction
+            ? string.Create(CultureInfo.InvariantCulture, $"{transaction.TxnIdPT}.{transaction.TxnIdCounter}")
+            : null;
 
     internal SemaphoreSlim TransactionGate => _transactionGate;
 

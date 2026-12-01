@@ -598,6 +598,11 @@
                     break;
                 }
 
+                // A script shows its last result first, so the warning of an earlier statement goes to a
+                // snackbar too. The status bar shows the warning of a single statement.
+                if (statements.Count > 1 && !string.IsNullOrEmpty(result.Warning))
+                    Snackbar.Add($"Statement {i + 1} of {statements.Count}: {result.Warning}", Severity.Warning);
+
                 if (statements.Count > 1)
                     StateHasChanged();
             }

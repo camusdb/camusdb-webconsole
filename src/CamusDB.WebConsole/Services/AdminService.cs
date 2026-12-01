@@ -19,6 +19,11 @@ namespace CamusDB.WebConsole.Services;
 /// <para>All the statements require a superuser when the server has authentication enabled — no per-database grant
 /// scopes down Raft topology or a node's whole security posture — and a non-superuser gets
 /// <see cref="CamusSessionService.PrivilegeDeniedCode"/>.</para>
+///
+/// <para>The exception is the Activity tab (<see cref="LoadActivityAsync"/>, <see cref="KillTransactionAsync"/>
+/// and <see cref="CancelQueryAsync"/>). Any user can run its statements. The server shows a user who is
+/// not a superuser only the rows of that user, and lets that user end only those. Its cluster form asks
+/// every node.</para>
 /// </summary>
 public sealed class AdminService
 {
@@ -161,6 +166,124 @@ public sealed class AdminService
             cancellationToken).ConfigureAwait(false);
 
         return new IndexUsageSnapshot { TakenAtUtc = DateTime.UtcNow, Database = database, Rows = rows };
+    }
+
+    /// <summary>
+    /// Reads the open transactions and the running statements, of this node or of the cluster. Any
+    /// user can run the two statements. The server shows a user who is not a superuser only the rows
+    /// of that user. The panel's own <c>SHOW QUERIES</c> is not in the result.
+    /// </summary>
+    /// <param name="cluster">True for <c>SHOW CLUSTER …</c>, which asks every node.</param>
+    public async Task<ActivitySnapshot> LoadActivityAsync(bool cluster, CancellationToken cancellationToken = default)
+    {
+        string scope = cluster ? "SHOW CLUSTER" : "SHOW";
+        List<ActivityTransactionRow> transactions = [];
+        List<ActivityStatementRow> statements = [];
+        List<ActivityNodeError> errors = [];
+
+        await ReadAsync(
+            $"{scope} TRANSACTIONS",
+            (reader, ordinals) =>
+            {
+                string node = ReadString(reader, ordinals, "node") ?? "";
+                if (ReadString(reader, ordinals, "error") is { } error)
+                {
+                    errors.Add(new ActivityNodeError(node, error));
+                    return;
+                }
+
+                transactions.Add(new ActivityTransactionRow
+                {
+                    TransactionId = ReadString(reader, ordinals, "transaction_id") ?? "",
+                    Node = node,
+                    Database = ReadString(reader, ordinals, "database_name"),
+                    UserName = ReadString(reader, ordinals, "user_name"),
+                    ClientAddress = ReadString(reader, ordinals, "client_address"),
+                    Transport = ReadString(reader, ordinals, "transport"),
+                    Isolation = ReadString(reader, ordinals, "isolation"),
+                    Locking = ReadString(reader, ordinals, "locking"),
+                    Mode = ReadString(reader, ordinals, "mode"),
+                    StartedAt = ReadString(reader, ordinals, "started_at"),
+                    AgeMs = ReadDouble(reader, ordinals, "age_ms") ?? 0,
+                    IdleMs = ReadDouble(reader, ordinals, "idle_ms") ?? 0,
+                    State = ReadString(reader, ordinals, "state") ?? "",
+                    QueryId = ReadString(reader, ordinals, "query_id"),
+                    LastSql = ReadString(reader, ordinals, "last_sql"),
+                    ModifiedKeys = ReadLong(reader, ordinals, "modified_keys"),
+                    HoldsDdlLock = ReadValue(reader, ordinals, "holds_ddl_lock") is true,
+                });
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // The server lists the statement that asks too. A comment that only this reading holds marks
+        // it, and the server keeps the comment in the sql column, so the panel can leave the row out.
+        string marker = $"/* console activity {Guid.NewGuid():N} */";
+        string queriesSql = $"{scope} QUERIES {marker}";
+
+        await ReadAsync(
+            queriesSql,
+            (reader, ordinals) =>
+            {
+                string node = ReadString(reader, ordinals, "node") ?? "";
+                if (ReadString(reader, ordinals, "error") is { } error)
+                {
+                    errors.Add(new ActivityNodeError(node, error));
+                    return;
+                }
+
+                string sql = ReadString(reader, ordinals, "sql") ?? "";
+                if (sql.Contains(marker, StringComparison.Ordinal))
+                    return;
+
+                statements.Add(new ActivityStatementRow
+                {
+                    QueryId = ReadString(reader, ordinals, "query_id") ?? "",
+                    Node = node,
+                    ClientAddress = ReadString(reader, ordinals, "client_address"),
+                    Transport = ReadString(reader, ordinals, "transport"),
+                    UserName = ReadString(reader, ordinals, "user_name"),
+                    Database = ReadString(reader, ordinals, "database_name"),
+                    TransactionHandle = ReadString(reader, ordinals, "transaction_id"),
+                    Isolation = ReadString(reader, ordinals, "isolation"),
+                    Kind = ReadString(reader, ordinals, "kind"),
+                    Phase = ReadString(reader, ordinals, "phase"),
+                    StartedAt = ReadString(reader, ordinals, "started_at"),
+                    ElapsedMs = ReadDouble(reader, ordinals, "elapsed_ms") ?? 0,
+                    RowsReturned = ReadLong(reader, ordinals, "rows_returned"),
+                    Cancellable = ReadValue(reader, ordinals, "cancellable") is true,
+                    CancelRequested = ReadValue(reader, ordinals, "cancel_requested") is true,
+                    Sql = sql,
+                });
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return new ActivitySnapshot
+        {
+            TakenAtUtc = DateTime.UtcNow,
+            Cluster = cluster,
+            Transactions = transactions,
+            Statements = statements,
+            Errors = errors.DistinctBy(e => (e.Node, e.Error)).ToList(),
+        };
+    }
+
+    /// <summary>
+    /// Runs <c>KILL TRANSACTION @id</c>. The id is a bound parameter, so the server never reads it as
+    /// SQL. The statement runs outside the session's transaction: the server runs it outside every
+    /// transaction.
+    /// </summary>
+    public Task KillTransactionAsync(string transactionId, CancellationToken cancellationToken = default) =>
+        RunWithIdAsync("KILL TRANSACTION @id", transactionId, cancellationToken);
+
+    /// <summary>Runs <c>CANCEL QUERY @id</c>, with the id as a bound parameter. A cancel stops reads only.</summary>
+    public Task CancelQueryAsync(string queryId, CancellationToken cancellationToken = default) =>
+        RunWithIdAsync("CANCEL QUERY @id", queryId, cancellationToken);
+
+    private async Task RunWithIdAsync(string sql, string id, CancellationToken cancellationToken)
+    {
+        await using CamusCommand command = _session.GetConnection().CreateCamusCommand(sql);
+        command.Parameters.Add("@id", ColumnType.String, id);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

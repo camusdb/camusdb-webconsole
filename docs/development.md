@@ -9,8 +9,8 @@ src/CamusDB.WebConsole/
   Components/Console/   # Schema tree, editor, results grid, query plan steps and graph, dialogs (configure,
                         # create table, add index, add foreign key, edit record, export, confirm,
                         # query history)
-  Components/Admin/     # Administration tabs: node stats, engine stats, statement stats, index usage,
-                        # variables, backups
+  Components/Admin/     # Administration tabs: node stats, activity, engine stats, statement stats,
+                        # index usage, variables, backups
   Components/Layout/    # Main shell + theme
   Services/             # Session, schema, query execution, query plan parser, graph layout and
                         # findings, export, cell copy, preferences, SQL builder, script splitter,

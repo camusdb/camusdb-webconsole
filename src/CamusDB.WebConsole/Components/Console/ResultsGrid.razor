@@ -17,6 +17,10 @@ else if (!Result.Success)
 else if (!Result.IsResultSet)
 {
     <div class="empty-state">@Result.Message</div>
+    @if (!string.IsNullOrEmpty(Result.Warning))
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="result-warning">@Result.Warning</MudAlert>
+    }
 }
 else
 {

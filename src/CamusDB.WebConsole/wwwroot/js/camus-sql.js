@@ -360,7 +360,7 @@
             phrases: [
                 // SHOW ENGINE STATS, SHOW SLOW QUERIES, SHOW USERS, SHOW PARTITIONS, SHOW RANGES FROM ... and the
                 // others in show_stmt. No user name ever follows SHOW directly, so these are safe.
-                [/SHOW\s+(?:ENGINE\s+STATS|STATEMENT\s+STATS|CLUSTER\s+(?:SETTINGS|QUERIES|CONNECTIONS)|SLOW\s+QUERIES|INDEX\s+USAGE|STATISTICS|VARIABLES|USERS|QUERIES|CONNECTIONS|EXTENSIONS|PARTITIONS|RANGES|RANGE)\b/i, 'keyword'],
+                [/SHOW\s+(?:ENGINE\s+STATS|STATEMENT\s+STATS|CLUSTER\s+(?:SETTINGS|QUERIES|CONNECTIONS|TRANSACTIONS)|SLOW\s+QUERIES|INDEX\s+USAGE|STATISTICS|VARIABLES|USERS|QUERIES|CONNECTIONS|TRANSACTIONS|EXTENSIONS|PARTITIONS|RANGES|RANGE)\b/i, 'keyword'],
                 // SHOW RANGE FROM TABLE t FOR ROW (1). The '(' keeps SHOW GRANTS FOR row plain.
                 [/FOR\s+ROW(?=\s*\()/i, 'keyword'],
 
@@ -369,6 +369,8 @@
 
                 [/FLUSH\s+(?:PRIVILEGES|SESSIONS)\b/i, 'keyword'],
                 [/CANCEL\s+QUERY\b/i, 'keyword'],
+                // KILL is a plain identifier, so a table named kill stays a name. TRANSACTION is reserved.
+                [/KILL\s+TRANSACTION\b/i, 'keyword'],
                 // CALL proc(...): the procedure name and its '(' are what make it a statement.
                 [/CALL(?=\s+[A-Za-z_]\w*\s*\()/i, 'keyword'],
                 [/EVICT\s+CACHE(?:\s+ALL)?\b/i, 'keyword'],

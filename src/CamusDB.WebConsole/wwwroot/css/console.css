@@ -477,6 +477,14 @@ html, body {
     color: var(--camus-green);
 }
 
+/* The warning that the server sent with a statement that succeeded. */
+.status-warning {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--camus-warn);
+}
+
 .results-toolbar {
     display: flex;
     align-items: center;
@@ -2314,6 +2322,12 @@ select.cell-editor option {
     max-width: 240px;
 }
 
+/* MudSelect wraps the field in a .mud-select element that takes the width of its widest item. With
+   free space in the row, that element grows past the field and leaves a gap after it. */
+.admin-controls > .mud-select {
+    max-width: 240px;
+}
+
 /* A statement's sample text: one line in the grid, the whole text in the tooltip. */
 .stmt-sql {
     display: block;
@@ -2326,11 +2340,6 @@ select.cell-editor option {
 
 .admin-alert {
     margin: 10px 14px 0;
-}
-
-.admin-denied {
-    padding: 16px;
-    max-width: 720px;
 }
 
 /* Node tab: the disk, CPU and memory of one node. */
@@ -2545,4 +2554,68 @@ select.cell-editor option {
 
 .backup-invalid td {
     color: var(--camus-danger);
+}
+
+/* The warning below the message of a statement that returned no rows. */
+.result-warning {
+    margin: 0 14px;
+}
+
+/* Activity tab: the open transactions and the running statements. */
+.activity-heading {
+    margin: 0;
+    padding: 10px 14px 6px;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--camus-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.activity-table {
+    margin-bottom: 8px;
+}
+
+.activity-table td.activity-action {
+    padding: 0 2px;
+    vertical-align: middle;
+}
+
+.activity-id {
+    font-family: var(--camus-mono);
+}
+
+.activity-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--camus-accent) 15%, transparent);
+    color: var(--camus-accent);
+    font-size: 0.6875rem;
+}
+
+.activity-badge-warn {
+    background: color-mix(in srgb, var(--camus-warn) 18%, transparent);
+    color: var(--camus-warn);
+}
+
+/* An idle transaction that holds row locks or the DDL lock: the kind that blocks other work. */
+.activity-table tr.activity-holds td {
+    background: color-mix(in srgb, var(--camus-warn) 7%, transparent);
+}
+
+.activity-state-running {
+    color: var(--camus-green);
+}
+
+.activity-state-finalizing,
+.activity-state-killing {
+    color: var(--camus-danger);
+}
+
+.activity-table td .col-type {
+    display: block;
+    color: var(--camus-muted);
+    font-size: 0.7rem;
 }

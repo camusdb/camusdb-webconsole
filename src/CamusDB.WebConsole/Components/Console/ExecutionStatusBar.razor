@@ -36,6 +36,13 @@ else
         {
             <span>@Result.Message</span>
         }
+        @if (!string.IsNullOrEmpty(Result.Warning))
+        {
+            <span class="status-warning">
+                <MudIcon Icon="@Icons.Material.Filled.Warning" Size="Size.Small" />
+                Warning: @Result.Warning
+            </span>
+        }
     </div>
 }
 
