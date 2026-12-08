@@ -252,6 +252,9 @@ window.camusGrid = (function () {
   });
 
   return {
+    /** json-editor.js copies with it too. */
+    writeClipboard,
+
     register(id, ref) {
       grids.set(id, ref);
     },

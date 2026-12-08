@@ -19,9 +19,9 @@ public readonly record struct JsonbText(string Text)
     /// <summary>The server's nesting limit for a document. A deeper one fails with CADB0419.</summary>
     public const int MaxDepth = 512;
 
-    private static readonly JsonDocumentOptions ReadOptions = new() { MaxDepth = MaxDepth };
+    internal static readonly JsonDocumentOptions ReadOptions = new() { MaxDepth = MaxDepth };
 
-    private static readonly JsonWriterOptions IndentedOptions = new()
+    internal static readonly JsonWriterOptions IndentedOptions = new()
     {
         Indented = true,
         MaxDepth = MaxDepth,
@@ -78,9 +78,21 @@ public readonly record struct JsonbText(string Text)
         }
         catch (JsonException ex)
         {
-            error = "Expected a JSON document. " + ex.Message;
+            error = "Expected a JSON document. " + Describe(ex);
             return false;
         }
+    }
+
+    /// <summary>
+    /// The message with the line as an editor counts it. The reader ends its message with
+    /// "LineNumber: 0 | BytePositionInLine: 4.", which counts from 0.
+    /// </summary>
+    private static string Describe(JsonException ex)
+    {
+        int position = ex.Message.IndexOf(" LineNumber:", StringComparison.Ordinal);
+        return position < 0 || ex.LineNumber is not long line
+            ? ex.Message
+            : $"Line {line + 1}: {ex.Message[..position]}";
     }
 
     public override string ToString() => Text;

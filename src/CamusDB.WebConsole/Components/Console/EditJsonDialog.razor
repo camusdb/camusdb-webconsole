@@ -1,0 +1,1034 @@
+@using System.Text
+@using System.Text.Json
+@implements IAsyncDisposable
+@inject IJSRuntime Js
+@inject ISnackbar Snackbar
+@inject ConsoleTheme ConsoleTheme
+
+@* One JSONB cell of a data tab, as a tree or as text. The tree changes one scalar at a time. A change
+   of the structure, such as a new key, goes through the Code view. The dialog sets its own first focus,
+   so that the keys work on the tree at once. *@
+<MudDialog DefaultFocus="DefaultFocus.None" Class="json-dialog-frame">
+    <TitleContent>
+        <MudText Typo="Typo.h6">Edit JSON — @Column</MudText>
+    </TitleContent>
+    <DialogContent>
+        @* json-editor.js finds the dialog by this id. *@
+        <div class="json-dialog" data-json-dialog="@_id">
+            <div class="json-toolbar">
+                <div class="results-view-toggle" role="group" aria-label="Show the document as">
+                    <button type="button"
+                            class="@(_codeView ? null : "active")"
+                            aria-pressed="@(_codeView ? "false" : "true")"
+                            disabled="@(_isNull || _busy)"
+                            @onclick="ShowTreeAsync">
+                        <MudIcon Icon="@Icons.Material.Filled.AccountTree" Size="Size.Small" />
+                        Tree
+                    </button>
+                    <button type="button"
+                            class="@(_codeView ? "active" : null)"
+                            aria-pressed="@(_codeView ? "true" : "false")"
+                            disabled="@(_isNull || _busy)"
+                            @onclick="ShowCodeAsync">
+                        <MudIcon Icon="@Icons.Material.Filled.Code" Size="Size.Small" />
+                        Code
+                    </button>
+                </div>
+                @if (AllowNull)
+                {
+                    <label class="json-null" title="SQL NULL: the cell has no document. A JSON null is a document.">
+                        <input type="checkbox" checked="@_isNull" disabled="@_busy" @onchange="OnNullChangedAsync" />
+                        NULL
+                    </label>
+                }
+                <span class="toolbar-spacer"></span>
+                @if (TreeShown)
+                {
+                    <div class="results-filter json-filter">
+                        <input type="text"
+                               placeholder="Filter keys / values…"
+                               aria-label="Filter keys and values"
+                               spellcheck="false"
+                               autocomplete="off"
+                               value="@_filter"
+                               @oninput="OnFilterInput" />
+                        @if (_filter.Length > 0)
+                        {
+                            <button type="button" aria-label="Clear the filter" @onclick="ClearFilter">×</button>
+                        }
+                    </div>
+                    <button type="button" class="results-toolbar-btn json-btn" @onclick="ExpandAll">Expand all</button>
+                    <button type="button" class="results-toolbar-btn json-btn" @onclick="CollapseAll">Collapse all</button>
+                }
+                @* json-editor.js copies on the click, so that the browser allows the clipboard write. *@
+                <button type="button" class="results-toolbar-btn json-btn" data-json-copy disabled="@_isNull">Copy JSON</button>
+            </div>
+
+            <div class="json-body">
+                @if (_isNull)
+                {
+                    <div class="empty-state">The value is SQL NULL. Clear the NULL box to write a document.</div>
+                }
+                else if (_codeView)
+                {
+                    <StandaloneCodeEditor @ref="_editor"
+                                          Id="@EditorId"
+                                          ConstructionOptions="EditorOptions"
+                                          OnDidInit="OnEditorInitAsync"
+                                          CssClass="json-monaco" />
+                }
+                else
+                {
+                    <div class="json-tree"
+                         data-json-tree
+                         role="tree"
+                         tabindex="0"
+                         aria-label="@($"The document of {Column}")"
+                         aria-activedescendant="@ActiveRowId">
+                        <Virtualize Items="_rows" Context="row" ItemSize="RowHeight" OverscanCount="10">
+                            @{
+                                JsonTreeNode node = row.Node;
+                                bool open = node.IsContainer && OpenNodes.Contains(node);
+                            }
+                            <div @key="node"
+                                 id="@RowId(row.Index)"
+                                 class="@RowClass(node)"
+                                 role="treeitem"
+                                 aria-level="@(node.Depth + 1)"
+                                 aria-selected="@(ReferenceEquals(node, _selected) ? "true" : "false")"
+                                 aria-expanded="@(node.IsContainer ? (open ? "true" : "false") : null)"
+                                 @onclick="() => Select(node)"
+                                 @ondblclick="() => Activate(node)">
+                                <span class="json-indent" style="width: @(node.Depth * 18)px"></span>
+                                @if (node.IsContainer)
+                                {
+                                    <span class="json-twist"
+                                          aria-hidden="true"
+                                          @onclick="() => Toggle(node)"
+                                          @onclick:stopPropagation="true"
+                                          @ondblclick:stopPropagation="true">@(open ? "▾" : "▸")</span>
+                                }
+                                else
+                                {
+                                    <span class="json-bullet" aria-hidden="true">•</span>
+                                }
+                                @if (node.Parent is not null)
+                                {
+                                    <span class="json-key">@KeyText(node)</span>
+                                }
+                                @if (_edit is { } edit && ReferenceEquals(edit.Node, node))
+                                {
+                                    <span class="json-edit"
+                                          data-json-edit
+                                          @onclick:stopPropagation="true"
+                                          @ondblclick:stopPropagation="true">
+                                        <select aria-label="Type of the value" value="@edit.Type" @onchange="OnTypeChanged">
+                                            @foreach (string type in ScalarTypes)
+                                            {
+                                                <option value="@type">@type</option>
+                                            }
+                                        </select>
+                                        @if (edit.Type == "boolean")
+                                        {
+                                            <select data-json-value aria-label="New value" value="@edit.Text" @onchange="OnBooleanChanged">
+                                                <option value="true">true</option>
+                                                <option value="false">false</option>
+                                            </select>
+                                        }
+                                        else if (edit.Type == "string")
+                                        {
+                                            @* A text area, because an input removes the line breaks of its value. *@
+                                            <textarea data-json-value
+                                                      aria-label="New value"
+                                                      title="Enter keeps the value. Shift+Enter adds a line."
+                                                      spellcheck="false"
+                                                      rows="@edit.Lines"
+                                                      value="@edit.Text"
+                                                      @oninput="OnValueInput"></textarea>
+                                        }
+                                        else
+                                        {
+                                            <input type="text"
+                                                   data-json-value
+                                                   aria-label="New value"
+                                                   class="@(edit.Error is null ? null : "json-edit-invalid")"
+                                                   spellcheck="false"
+                                                   autocomplete="off"
+                                                   value="@edit.Text"
+                                                   @oninput="OnValueInput" />
+                                        }
+                                        @if (edit.Error is not null)
+                                        {
+                                            <span class="json-edit-error" role="alert">@edit.Error</span>
+                                        }
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="@ValueClass(node)">@ValueText(node)</span>
+                                }
+                            </div>
+                        </Virtualize>
+                        @if (_rows.Count == 0)
+                        {
+                            <div class="empty-state">No key or value contains "@_filter".</div>
+                        }
+                    </div>
+                }
+            </div>
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_error</MudAlert>
+            }
+            else if (_unsavedNotice)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">The value has changes. Select Save to write them, or Cancel to discard them.</MudAlert>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (TreeShown)
+        {
+            string path = _selected?.Path() ?? "$";
+            <span class="json-path" title="@path">Path: @path</span>
+        }
+        <MudSpacer />
+        <MudButton OnClick="Cancel" Disabled="_busy">Cancel</MudButton>
+        <MudButton Color="Color.Primary"
+                   Variant="Variant.Filled"
+                   OnClick="SaveAsync"
+                   Disabled="_busy"
+                   Class="run-btn">
+            @(_busy ? "Saving…" : "Save")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    /// <summary>The height of a tree row in pixels. It must be the height of <c>.json-row</c> in console.css.</summary>
+    private const int RowHeight = 24;
+
+    /// <summary>The longest text of a key or a value in a row. The value editor shows all of a value.</summary>
+    private const int MaxRowText = 300;
+
+    /// <summary>The largest text that the dialog reads from the Code view.</summary>
+    private const long MaxTextBytes = 64 * 1024 * 1024;
+
+    private static readonly string[] ScalarTypes = ["string", "number", "boolean", "null"];
+
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    [Parameter]
+    public string Column { get; set; } = "";
+
+    /// <summary>The document of the cell, or null for SQL NULL.</summary>
+    [Parameter]
+    public JsonbText? Document { get; set; }
+
+    [Parameter]
+    public bool AllowNull { get; set; }
+
+    /// <summary>
+    /// Writes the new document, or SQL NULL when the text is null. It returns an error, and then the
+    /// dialog stays open with the text, or null after the write.
+    /// </summary>
+    [Parameter]
+    public Func<string?, Task<string?>> Save { get; set; } = _ => Task.FromResult<string?>(null);
+
+    private readonly record struct TreeRow(JsonTreeNode Node, int Index);
+
+    /// <summary>The scalar that the user changes in the tree.</summary>
+    private sealed class ValueEdit
+    {
+        public required JsonTreeNode Node { get; init; }
+        public required string OriginalType { get; init; }
+        public required string OriginalText { get; init; }
+        public required string Type { get; set; }
+        public required string Text { get; set; }
+        public int Lines { get; init; }
+        public string? Error { get; set; }
+    }
+
+    private readonly string _id = Guid.NewGuid().ToString("N");
+    private DotNetObjectReference<EditJsonDialog>? _selfRef;
+
+    /// <summary>The document as text. <see cref="SyncAsync"/> brings it up to date with the view.</summary>
+    private string _text = "{}";
+
+    /// <summary>The tree of <see cref="_text"/>, or null when the Code view changed the text since the last parse.</summary>
+    private JsonTreeNode? _root;
+
+    /// <summary>True when the tree has a change that <see cref="_text"/> does not have.</summary>
+    private bool _treeChanged;
+
+    private bool _codeView;
+    private bool _isNull;
+    private bool _busy;
+    private string? _error;
+    private bool _unsavedNotice;
+
+    private StandaloneCodeEditor? _editor;
+    private bool _editorReady;
+
+    /// <summary>The rows on the screen and below it: each node whose ancestors are all open.</summary>
+    private List<TreeRow> _rows = [];
+    private JsonTreeNode? _selected;
+    private ValueEdit? _edit;
+
+    private string _filter = "";
+    private readonly HashSet<JsonTreeNode> _open = [];
+
+    /// <summary>
+    /// The open nodes while a filter is set. They start as the ancestors of the hits. The filter has its
+    /// own set, so the tree gets its earlier shape back when the filter goes away.
+    /// </summary>
+    private readonly HashSet<JsonTreeNode> _filterOpen = [];
+
+    /// <summary>The nodes whose key or value contains the filter text.</summary>
+    private readonly HashSet<JsonTreeNode> _hits = [];
+
+    /// <summary>The nodes with a hit below them. They stay in the tree, open or closed.</summary>
+    private readonly HashSet<JsonTreeNode> _hitAncestors = [];
+
+    private bool _focusTree;
+    private bool _focusValue;
+    private bool _showSelected;
+    private bool _skipRender;
+
+    private bool TreeShown => !_isNull && !_codeView;
+
+    private HashSet<JsonTreeNode> OpenNodes => _filter.Length > 0 ? _filterOpen : _open;
+
+    private string EditorId => "json-editor-" + _id;
+
+    protected override void OnInitialized()
+    {
+        _isNull = Document is null;
+        if (Document is { } document)
+            _text = document.Indented();
+
+        // The server's own text always parses. If it does not, the Code view shows it as it is.
+        if (!TryBuildTree())
+            _codeView = true;
+
+        _focusTree = TreeShown;
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!_skipRender)
+            return true;
+
+        _skipRender = false;
+        return false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (firstRender)
+            {
+                _selfRef = DotNetObjectReference.Create(this);
+                await Js.InvokeVoidAsync("camusJson.register", _id, _selfRef);
+            }
+
+            if (_focusValue)
+            {
+                _focusValue = false;
+                await Js.InvokeVoidAsync("camusJson.focusValue", _id);
+            }
+            else if (_focusTree)
+            {
+                _focusTree = false;
+                await Js.InvokeVoidAsync("camusJson.focusTree", _id);
+            }
+
+            if (_showSelected)
+            {
+                _showSelected = false;
+                int index = SelectedIndex();
+                if (index >= 0)
+                    await Js.InvokeVoidAsync("camusJson.showRow", _id, index, RowHeight);
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, and the page with it.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_selfRef is null)
+            return;
+
+        try
+        {
+            await Js.InvokeVoidAsync("camusJson.unregister", _id, EditorId);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, and the page with it.
+        }
+
+        _selfRef.Dispose();
+    }
+
+    // ---- The text and the two views ----
+
+    /// <summary>
+    /// Brings <see cref="_text"/> up to date with the view on the screen. False when the tree has an
+    /// open value editor whose value is not correct.
+    /// </summary>
+    private async Task<bool> SyncAsync()
+    {
+        if (_isNull)
+            return true;
+
+        if (_codeView)
+        {
+            string text = await ReadEditorAsync();
+            if (!string.Equals(text, _text, StringComparison.Ordinal))
+            {
+                _text = text;
+                _root = null;
+            }
+
+            return true;
+        }
+
+        if (!EndEdit())
+            return false;
+
+        if (_treeChanged && _root is not null)
+        {
+            _text = _root.ToIndentedText();
+            _treeChanged = false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The text of the Code view. It comes as a stream of small chunks, because one message of the
+    /// circuit has a size limit, and a message over the limit ends the session.
+    /// </summary>
+    private async Task<string> ReadEditorAsync()
+    {
+        if (!_editorReady)
+            return _text;
+
+        await using IJSStreamReference reference = await Js.InvokeAsync<IJSStreamReference>("camusJson.readText", EditorId);
+        await using Stream stream = await reference.OpenReadStreamAsync(MaxTextBytes);
+        using StreamReader reader = new(stream, Encoding.UTF8);
+
+        // The script adds one line break at the end.
+        return (await reader.ReadToEndAsync())[..^1];
+    }
+
+    private bool TryBuildTree()
+    {
+        if (!JsonTreeNode.TryParse(_text, out _root, out string? error) || _root is null)
+        {
+            _error = error;
+            return false;
+        }
+
+        _treeChanged = false;
+        _selected = _root;
+        _filter = "";
+        _open.Clear();
+        _open.Add(_root);
+        foreach (JsonTreeNode child in _root.Children)
+        {
+            if (child.IsContainer)
+                _open.Add(child);
+        }
+
+        RebuildRows();
+        return true;
+    }
+
+    private async Task ShowTreeAsync()
+    {
+        if (!_codeView)
+            return;
+
+        ClearMessages();
+        await SyncAsync();
+
+        // Text that is not a document stays in the Code view, with the error.
+        if (_root is null && !TryBuildTree())
+            return;
+
+        CloseEditor();
+        _focusTree = true;
+    }
+
+    private async Task ShowCodeAsync()
+    {
+        if (_codeView)
+            return;
+
+        ClearMessages();
+        if (await SyncAsync())
+            _codeView = true;
+    }
+
+    private void CloseEditor()
+    {
+        _codeView = false;
+        _editorReady = false;
+        _editor = null;
+    }
+
+    private async Task OnNullChangedAsync(ChangeEventArgs e)
+    {
+        bool isNull = e.Value is true;
+        ClearMessages();
+
+        if (isNull)
+        {
+            // The editors go away with the document, so their text must be safe first.
+            _edit = null;
+            await SyncAsync();
+            _editorReady = false;
+            _editor = null;
+            _isNull = true;
+            return;
+        }
+
+        _isNull = false;
+
+        // The tree cannot add a key, so a new document starts in the Code view.
+        if (Document is null)
+            _codeView = true;
+    }
+
+    private StandaloneEditorConstructionOptions EditorOptions(StandaloneCodeEditor _) => new()
+    {
+        AutomaticLayout = true,
+        Language = "json",
+        Theme = ConsoleTheme.EditorTheme,
+        Value = _text,
+        Minimap = new EditorMinimapOptions { Enabled = false },
+        FontFamily = "IBM Plex Mono, Menlo, Consolas, monospace",
+        FontSize = 13,
+        LineNumbers = "on",
+        ScrollBeyondLastLine = false,
+        WordWrap = "on",
+        TabSize = 2,
+        Padding = new EditorPaddingOptions { Top = 8, Bottom = 8 },
+    };
+
+    private async Task OnEditorInitAsync()
+    {
+        _editorReady = true;
+        if (_editor is not null)
+            await _editor.Focus();
+    }
+
+    private void ClearMessages()
+    {
+        _error = null;
+        _unsavedNotice = false;
+    }
+
+    // ---- The rows of the tree ----
+
+    private void RebuildRows()
+    {
+        List<TreeRow> rows = [];
+        if (_root is not null)
+            AddRows(_root, insideHit: false);
+        _rows = rows;
+
+        void AddRows(JsonTreeNode node, bool insideHit)
+        {
+            // All of an object or an array is in the tree when its key is a hit.
+            bool hit = insideHit || _hits.Contains(node);
+            if (_filter.Length > 0 && !hit && !_hitAncestors.Contains(node))
+                return;
+
+            rows.Add(new TreeRow(node, rows.Count));
+            if (!node.IsContainer || !OpenNodes.Contains(node))
+                return;
+
+            foreach (JsonTreeNode child in node.Children)
+                AddRows(child, hit);
+        }
+    }
+
+    private void OnFilterInput(ChangeEventArgs e) => SetFilter(e.Value?.ToString() ?? "");
+
+    private void ClearFilter()
+    {
+        SetFilter("");
+        _focusTree = true;
+    }
+
+    private void SetFilter(string filter)
+    {
+        if (!EndEdit())
+            return;
+
+        _filter = filter;
+        _hits.Clear();
+        _hitAncestors.Clear();
+        _filterOpen.Clear();
+
+        if (filter.Length > 0 && _root is not null)
+        {
+            FindHits(_root);
+            _filterOpen.UnionWith(_hitAncestors);
+        }
+        else
+        {
+            // The node that the user found with the filter stays on the screen.
+            for (JsonTreeNode? node = _selected?.Parent; node is not null; node = node.Parent)
+                _open.Add(node);
+            _showSelected = true;
+        }
+
+        RebuildRows();
+    }
+
+    /// <summary>True when the node or a node below it contains the filter text.</summary>
+    private bool FindHits(JsonTreeNode node)
+    {
+        bool below = false;
+        foreach (JsonTreeNode child in node.Children)
+            below |= FindHits(child);
+
+        if (below)
+            _hitAncestors.Add(node);
+
+        bool hit = node.Matches(_filter);
+        if (hit)
+            _hits.Add(node);
+
+        return hit || below;
+    }
+
+    private void ExpandAll()
+    {
+        if (!EndEdit() || _root is null)
+            return;
+
+        AddContainers(_root);
+        RebuildRows();
+
+        void AddContainers(JsonTreeNode node)
+        {
+            if (!node.IsContainer)
+                return;
+
+            OpenNodes.Add(node);
+            foreach (JsonTreeNode child in node.Children)
+                AddContainers(child);
+        }
+    }
+
+    /// <summary>Closes each node except the root, so that the first level stays on the screen.</summary>
+    private void CollapseAll()
+    {
+        if (!EndEdit() || _root is null)
+            return;
+
+        OpenNodes.Clear();
+        OpenNodes.Add(_root);
+
+        // The selection goes up to the row that now holds it.
+        while (_selected is { Depth: > 1 })
+            _selected = _selected.Parent;
+
+        RebuildRows();
+    }
+
+    private void Toggle(JsonTreeNode node)
+    {
+        if (!EndEdit())
+            return;
+
+        _selected = node;
+        if (!OpenNodes.Remove(node))
+            OpenNodes.Add(node);
+        RebuildRows();
+    }
+
+    private void Select(JsonTreeNode node)
+    {
+        if (EndEdit())
+            _selected = node;
+    }
+
+    /// <summary>A double-click or Enter: an object or an array opens or closes, and a scalar gets an editor.</summary>
+    private void Activate(JsonTreeNode node)
+    {
+        if (node.IsContainer)
+            Toggle(node);
+        else
+            BeginEdit(node);
+    }
+
+    private int SelectedIndex() => _rows.FindIndex(row => ReferenceEquals(row.Node, _selected));
+
+    /// <summary>A key on the tree itself, from json-editor.js. The keys are those of the ARIA tree pattern.</summary>
+    [JSInvokable]
+    public void TreeKey(string key)
+    {
+        if (_busy || !TreeShown || _rows.Count == 0)
+            return;
+
+        int index = SelectedIndex();
+        JsonTreeNode? node = index >= 0 ? _rows[index].Node : null;
+        bool open = node is { IsContainer: true } && OpenNodes.Contains(node);
+
+        switch (key)
+        {
+            case "ArrowDown":
+                MoveTo(index + 1);
+                break;
+
+            case "ArrowUp":
+                MoveTo(index - 1);
+                break;
+
+            case "PageDown":
+                MoveTo(index + 10);
+                break;
+
+            case "PageUp":
+                MoveTo(index - 10);
+                break;
+
+            case "Home":
+                MoveTo(0);
+                break;
+
+            case "End":
+                MoveTo(_rows.Count - 1);
+                break;
+
+            case "ArrowRight" when node is { IsContainer: true }:
+                if (!open)
+                    Toggle(node);
+                else if (node.Children.Count > 0)
+                    MoveTo(index + 1);
+                break;
+
+            case "ArrowLeft" when node is not null:
+                if (open)
+                    Toggle(node);
+                else if (node.Parent is not null)
+                    MoveTo(_rows.FindIndex(row => ReferenceEquals(row.Node, node.Parent)));
+                break;
+
+            case "Enter" when node is not null:
+                Activate(node);
+                break;
+
+            case "F2" when node is { IsContainer: false }:
+                BeginEdit(node);
+                break;
+        }
+
+        StateHasChanged();
+
+        void MoveTo(int row)
+        {
+            Select(_rows[Math.Clamp(row, 0, _rows.Count - 1)].Node);
+            _showSelected = true;
+        }
+    }
+
+    // ---- The value editor ----
+
+    private void BeginEdit(JsonTreeNode node)
+    {
+        if (_busy || !EndEdit())
+            return;
+
+        string type = TypeName(node.Kind);
+        string text = node.EditText();
+        _selected = node;
+        _edit = new ValueEdit
+        {
+            Node = node,
+            OriginalType = type,
+            OriginalText = text,
+            Type = type,
+            Text = text,
+            // About 60 characters fit on a line.
+            Lines = Math.Clamp(text.Split('\n').Sum(line => 1 + line.Length / 60), 1, 8),
+        };
+        _focusValue = true;
+    }
+
+    /// <summary>
+    /// Puts the value of the open editor into the tree. False when the value is not correct for its
+    /// type. The editor then stays open with the error, and the action that the user started stops.
+    /// </summary>
+    private bool EndEdit()
+    {
+        if (_edit is not { } edit)
+            return true;
+
+        // A text area gives each line break as \n. A text that had \r\n keeps it.
+        string text = edit.Type == "string" && edit.OriginalText.Contains("\r\n", StringComparison.Ordinal)
+            ? edit.Text.ReplaceLineEndings("\r\n")
+            : edit.Text;
+
+        // An unchanged value keeps its token, with the same digits and escapes.
+        if (edit.Type != edit.OriginalType || !string.Equals(text, edit.OriginalText, StringComparison.Ordinal))
+        {
+            JsonValueKind kind = edit.Type switch
+            {
+                "number" => JsonValueKind.Number,
+                "boolean" => text == "true" ? JsonValueKind.True : JsonValueKind.False,
+                "null" => JsonValueKind.Null,
+                _ => JsonValueKind.String,
+            };
+
+            if (!edit.Node.TrySetScalar(kind, text, out string? error))
+            {
+                edit.Error = error;
+                return false;
+            }
+
+            _treeChanged = true;
+            _unsavedNotice = false;
+        }
+
+        _edit = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Enter in the value editor, or a click outside it. Only Enter moves the focus: after a click, the
+    /// focus stays where the click put it.
+    /// </summary>
+    [JSInvokable]
+    public void CommitValue(bool moveFocus)
+    {
+        if (_edit is null)
+            return;
+
+        bool ended = EndEdit();
+        if (moveFocus)
+        {
+            _focusTree = ended;
+            _focusValue = !ended;
+        }
+
+        StateHasChanged();
+    }
+
+    private void OnValueInput(ChangeEventArgs e)
+    {
+        if (_edit is null)
+            return;
+
+        _edit.Text = e.Value?.ToString() ?? "";
+
+        // The editor already shows the text. Only an old error must go away.
+        if (_edit.Error is null)
+            _skipRender = true;
+        _edit.Error = null;
+    }
+
+    private void OnTypeChanged(ChangeEventArgs e)
+    {
+        if (_edit is not { } edit)
+            return;
+
+        string type = e.Value?.ToString() ?? "string";
+        edit.Text = type switch
+        {
+            "boolean" => edit.Text == "true" ? "true" : "false",
+            "null" => "null",
+            "number" when edit.Type is "boolean" or "null" => "",
+            "string" when edit.Type == "null" => "",
+            _ => edit.Text,
+        };
+        edit.Type = type;
+        edit.Error = null;
+
+        // There is only one null, so there is nothing more to choose.
+        if (type == "null")
+        {
+            EndEdit();
+            _focusTree = true;
+        }
+        else
+        {
+            _focusValue = true;
+        }
+    }
+
+    /// <summary>A new choice ends the edit at once, as in a BOOL cell of the grid.</summary>
+    private void OnBooleanChanged(ChangeEventArgs e)
+    {
+        if (_edit is null)
+            return;
+
+        _edit.Text = e.Value?.ToString() ?? "false";
+        EndEdit();
+        _focusTree = true;
+    }
+
+    // ---- Copy, save and close ----
+
+    [JSInvokable]
+    public async Task<string> GetCopyText()
+    {
+        if (!await SyncAsync())
+        {
+            StateHasChanged();
+            throw new InvalidOperationException("the open value is not correct.");
+        }
+
+        return _text;
+    }
+
+    [JSInvokable]
+    public void CopyFinished(bool copied)
+    {
+        if (copied)
+            Snackbar.Add("JSON copied.", Severity.Success);
+        else
+            Snackbar.Add("The JSON was not copied. The browser refused access to the clipboard, or a value is not correct.", Severity.Error);
+    }
+
+    /// <summary>
+    /// Escape ends the smallest thing first: the value editor, then the filter, then the dialog. It
+    /// does not discard changes. Only Cancel does.
+    /// </summary>
+    [JSInvokable]
+    public async Task EscapePressed()
+    {
+        if (_busy)
+            return;
+
+        if (_edit is not null)
+        {
+            _edit = null;
+            _focusTree = true;
+        }
+        else if (TreeShown && _filter.Length > 0)
+        {
+            ClearFilter();
+        }
+        else
+        {
+            await SyncAsync();
+            if (!IsChanged())
+            {
+                MudDialog.Cancel();
+                return;
+            }
+
+            _error = null;
+            _unsavedNotice = true;
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>White space between the tokens is not a change, because the server does not store it.</summary>
+    private bool IsChanged()
+    {
+        if (_isNull || Document is not { } document)
+            return _isNull != Document is null;
+
+        return !string.Equals(JsonbText.Compact(_text), JsonbText.Compact(document.Text), StringComparison.Ordinal);
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SaveAsync()
+    {
+        if (_busy)
+            return;
+
+        ClearMessages();
+        _busy = true;
+        try
+        {
+            if (!await SyncAsync())
+            {
+                _focusValue = true;
+                return;
+            }
+
+            if (!_isNull && !JsonbText.IsValid(_text, out string? invalid))
+            {
+                _error = invalid;
+                return;
+            }
+
+            if (!IsChanged())
+            {
+                MudDialog.Cancel();
+                return;
+            }
+
+            _error = await Save(_isNull ? null : _text);
+            if (_error is null)
+                MudDialog.Close(DialogResult.Ok(true));
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // ---- The text and the color of a row ----
+
+    private string RowId(int index) => $"json-{_id}-{index}";
+
+    private string? ActiveRowId => SelectedIndex() is >= 0 and var index ? RowId(index) : null;
+
+    private string RowClass(JsonTreeNode node)
+    {
+        string css = "json-row";
+        if (ReferenceEquals(node, _selected))
+            css += " json-row-selected";
+        if (_hits.Contains(node))
+            css += " json-row-hit";
+        return css;
+    }
+
+    private static string KeyText(JsonTreeNode node) =>
+        node.Key is null ? $"[{node.Index}]:" : $"\"{Short(node.Key)}\":";
+
+    private static string ValueText(JsonTreeNode node) => node.Kind switch
+    {
+        JsonValueKind.Object => node.Children.Count == 1 ? "{ 1 key }" : $"{{ {node.Children.Count} keys }}",
+        JsonValueKind.Array => node.Children.Count == 1 ? "[ 1 item ]" : $"[ {node.Children.Count} items ]",
+        _ => Short(node.Token),
+    };
+
+    private static string ValueClass(JsonTreeNode node) => node.Kind switch
+    {
+        JsonValueKind.String => "json-value json-string",
+        JsonValueKind.Number => "json-value cell-number",
+        JsonValueKind.True or JsonValueKind.False => "json-value cell-bool",
+        JsonValueKind.Null => "json-value cell-null",
+        _ => "json-value json-count",
+    };
+
+    private static string Short(string text) =>
+        text.Length <= MaxRowText ? text : string.Concat(text.AsSpan(0, MaxRowText), "…");
+
+    private static string TypeName(JsonValueKind kind) => kind switch
+    {
+        JsonValueKind.Number => "number",
+        JsonValueKind.True or JsonValueKind.False => "boolean",
+        JsonValueKind.Null => "null",
+        _ => "string",
+    };
+}

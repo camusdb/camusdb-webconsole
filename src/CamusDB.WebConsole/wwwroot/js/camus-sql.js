@@ -559,6 +559,12 @@
 
                 // Function names: pink in place of monaco's default magenta (FF00FF).
                 { token: 'predefined.sql', foreground: 'FF79C6' },
+
+                // The Code view of the JSON dialog: the colors of its tree, from console.css.
+                { token: 'string.key.json', foreground: 'B388FF' },
+                { token: 'string.value.json', foreground: '5CDB95' },
+                { token: 'number.json', foreground: '4EA1FF' },
+                { token: 'keyword.json', foreground: 'E91E8C' },
             ],
             colors: {},
         },
@@ -570,6 +576,10 @@
                 { token: 'string.escape.sql', foreground: 'B565D0' },
                 { token: 'identifier.escaped.sql', foreground: 'C0392B' },
                 { token: 'predefined.sql', foreground: 'D6336C' },
+                { token: 'string.key.json', foreground: '6A3FD1' },
+                { token: 'string.value.json', foreground: '137A43' },
+                { token: 'number.json', foreground: '1764C4' },
+                { token: 'keyword.json', foreground: 'C2166F' },
             ],
             colors: {},
         },

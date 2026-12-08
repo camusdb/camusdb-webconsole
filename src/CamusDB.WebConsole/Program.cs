@@ -153,7 +153,11 @@ if (security.RateLimitEnabled)
 }
 
 builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents();
+    .AddInteractiveServerComponents()
+    // One message from the browser. The default is 32 KB, and a message over the limit ends the session
+    // with the text in it. A large script in the SQL editor or a large document in the edit dialog is
+    // one message.
+    .AddHubOptions(hub => hub.MaximumReceiveMessageSize = 1024 * 1024);
 
 var app = builder.Build();
 

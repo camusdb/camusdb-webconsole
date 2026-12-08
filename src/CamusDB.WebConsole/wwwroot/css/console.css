@@ -2143,6 +2143,221 @@ select.cell-editor option {
     vertical-align: top;
 }
 
+/* The JSON dialog (EditJsonDialog.razor). The body has a fixed height, so that the dialog does not jump
+   between the Tree view and the Code view. */
+.json-dialog {
+    font-size: 0.8125rem;
+}
+
+/* MudBlazor opens a dialog with a scale animation. The tree measures its rows on the first render, and a
+   measure inside the animation gives rows that are too low, so a jump to a row misses it. */
+.mud-dialog.json-dialog-frame {
+    animation: none;
+}
+
+.json-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.json-toolbar .results-view-toggle {
+    margin-left: 0;
+}
+
+.json-toolbar .results-view-toggle button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.json-filter {
+    flex: 0 1 220px;
+    padding: 2px 8px;
+}
+
+.json-btn {
+    padding: 2px 10px;
+}
+
+.json-null {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 4px;
+    color: var(--camus-muted);
+}
+
+.json-body {
+    height: min(56vh, 520px);
+    border: 1px solid var(--camus-border);
+    border-radius: 4px;
+    background: var(--camus-bg);
+    overflow: hidden;
+}
+
+.json-monaco {
+    height: 100%;
+}
+
+.json-tree {
+    height: 100%;
+    box-sizing: border-box;
+    overflow: auto;
+    outline: none;
+    font-family: var(--camus-mono);
+}
+
+.json-tree:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--camus-accent);
+}
+
+/* The tree is virtualized, so each row has the height of RowHeight in EditJsonDialog.razor. */
+.json-row {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: max-content;
+    min-width: 100%;
+    height: 24px;
+    padding: 0 12px 0 8px;
+    white-space: nowrap;
+    cursor: default;
+}
+
+.json-row:hover {
+    background: rgba(var(--camus-overlay-rgb), 0.04);
+}
+
+.json-row-hit {
+    background: color-mix(in srgb, var(--camus-warn) 14%, transparent);
+}
+
+.json-row-selected,
+.json-row-selected:hover {
+    background: color-mix(in srgb, var(--camus-accent) 18%, transparent);
+}
+
+/* One vertical line for each level, under the arrow of its parent. */
+.json-indent {
+    flex-shrink: 0;
+    align-self: stretch;
+    background-image: repeating-linear-gradient(to right, transparent 0 8px, var(--camus-border) 8px 9px, transparent 9px 18px);
+}
+
+.json-twist,
+.json-bullet {
+    flex-shrink: 0;
+    width: 18px;
+    color: var(--camus-muted);
+    text-align: center;
+    user-select: none;
+}
+
+.json-twist {
+    cursor: pointer;
+}
+
+.json-twist:hover {
+    color: var(--camus-text);
+}
+
+.json-key {
+    margin-right: 8px;
+    color: var(--camus-kind-join);
+}
+
+.json-value {
+    max-width: 90ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.json-string {
+    color: var(--camus-timestamp);
+}
+
+.json-count {
+    color: var(--camus-muted);
+}
+
+/* The value editor. A text area with more than one line goes over the rows below it, because the row
+   must keep its height. */
+.json-edit {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    height: 22px;
+}
+
+.json-edit select,
+.json-edit input,
+.json-edit textarea {
+    box-sizing: border-box;
+    min-height: 22px;
+    margin: 0;
+    padding: 1px 6px;
+    border: 1px solid var(--camus-accent);
+    border-radius: 3px;
+    outline: none;
+    background: var(--camus-surface);
+    color: var(--camus-text);
+    font: inherit;
+    line-height: 18px;
+}
+
+.json-edit select {
+    height: 22px;
+    padding: 0 2px;
+}
+
+.json-edit select:not([data-json-value]) {
+    border-color: var(--camus-border);
+    color: var(--camus-muted);
+}
+
+.json-edit select:focus-visible {
+    border-color: var(--camus-accent);
+}
+
+.json-edit input {
+    width: 26ch;
+}
+
+.json-edit textarea {
+    width: 62ch;
+    max-width: 50vw;
+    resize: none;
+}
+
+.json-edit input.json-edit-invalid {
+    border-color: var(--camus-danger);
+}
+
+.json-edit-error {
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--camus-surface);
+    color: var(--camus-danger);
+    font-family: var(--camus-font);
+    font-size: 0.75rem;
+    line-height: 20px;
+}
+
+.json-path {
+    min-width: 0;
+    margin-left: 16px;
+    overflow: hidden;
+    color: var(--camus-muted);
+    font-family: var(--camus-mono);
+    font-size: 0.75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .console-footer {
     display: flex;
     align-items: center;

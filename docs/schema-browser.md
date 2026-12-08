@@ -160,13 +160,45 @@ or **F2**, or right-click it and select *Edit cell*.
 - To write `NULL`, right-click the cell and select *Set to NULL*. A `NOT NULL` column does not have
   this item.
 - A `BOOL` cell gets a list with `true` and `false`. A new choice saves at once.
-- A double-click on a `JSONB` cell opens the edit dialog, because a document needs more space than a
-  cell has.
+- A double-click on a `JSONB` cell opens the JSON dialog, because a document needs more space than a
+  cell has. See *Change a JSON document*.
 - A primary key cell and a `BYTES` cell cannot change in the grid.
 - If no row has the primary key now, nothing changes, and a message tells you. For example, another
   session deleted the row.
 - In an open transaction, the `UPDATE` is part of the transaction. The first save in the transaction
   tells you so.
+
+### Change a JSON document
+
+The JSON dialog changes one `JSONB` cell of a data tab. To open it, double-click the cell, or press
+**Enter** or **F2** on the selected cell. You can also right-click the cell and select *Edit JSON*.
+
+**Tree** shows one row for each key and each array item. It opens the first two levels.
+
+| Key or action | Result |
+|---|---|
+| Double-click a value, or **Enter** or **F2** | Opens an editor for the value, with a list to change its type |
+| **Enter** in the editor, or a click outside it | Keeps the value in the document. Nothing goes to the server before **Save** |
+| **Shift+Enter** in the editor of a string | Adds a line |
+| **Esc** in the editor | Keeps the old value |
+| **↑**, **↓**, **Page Up**, **Page Down**, **Home**, **End** | Moves the selection |
+| **→**, **←** | Opens or closes an object or an array |
+
+- The filter finds text in the keys and in the values. The tree then shows only the hits, with the keys
+  above them. If the key of an object or an array is a hit, its contents stay in the tree.
+- The path of the selected row is at the bottom, such as `$.tags[0]`.
+- The tree changes values only. To add, remove or rename a key, or to move an array item, use **Code**.
+
+**Code** shows the document as text. The text must be one JSON document before you can go back to
+**Tree** or save.
+
+- **Save** writes the `JSONB` column and no other column. The row in the grid gets the values that the
+  server returns, as for each other cell. A document that did not change writes nothing.
+- If the server refuses the document, the dialog stays open with the error.
+- A value that you did not change keeps all its digits, such as `12345678901234567890123` or `1.50`.
+- The **NULL** box is SQL `NULL`. A `NOT NULL` column does not have it. The type *null* in the tree is a
+  JSON `null`.
+- **Esc** closes the dialog only when the document has no changes. **Cancel** discards the changes.
 
 ### Values
 
@@ -186,9 +218,9 @@ These rules apply to the edit dialog and to a change in a cell.
 - A `DATETIME` value is UTC. You can type the form that the grid shows (`2026-01-02 03:04:05.000`),
   ISO-8601, or a date only. The console writes the value as ISO-8601 UTC text, such as
   `'2026-01-02T03:04:05Z'`, because the server takes only that form.
-- A `JSONB` field opens with the document indented, in a multi-line field. The text must be one JSON
-  document. The console writes it on one line as `JSONB '…'`. The text `null` is a JSON `null`
-  document. The **NULL** toggle is SQL `NULL`.
+- In the edit dialog, a `JSONB` field opens with the document indented, in a multi-line field. The text
+  must be one JSON document. The console writes it on one line as `JSONB '…'`. The text `null` is a JSON
+  `null` document. The **NULL** toggle is SQL `NULL`.
 - After a save in the edit dialog, or a delete, the grid runs the data tab's query again.
 
 ## Export a table

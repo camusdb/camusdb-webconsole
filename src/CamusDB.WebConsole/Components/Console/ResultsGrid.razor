@@ -335,10 +335,10 @@ else
             {
                 <div class="results-row-menu-sep" role="separator"></div>
             }
-            @if (MenuCellKind == CellEditKind.Editable)
+            @if (MenuCellKind is CellEditKind.Editable or CellEditKind.Json)
             {
                 <button type="button" role="menuitem" @onclick="EditMenuCellAsync">
-                    <span>Edit cell</span>
+                    <span>@(MenuCellKind == CellEditKind.Json ? "Edit JSON" : "Edit cell")</span>
                     <span class="results-row-menu-key">Enter</span>
                 </button>
                 @if (MenuCellCanSetNull)
@@ -429,10 +429,10 @@ else
     private CellPos? _menuCell;
 
     /// <summary>
-    /// What a cell of a data tab can do: change in its own cell, open the row dialog, or nothing. The
+    /// What a cell of a data tab can do: change in its own cell, open the JSON dialog, or nothing. The
     /// other values give the reason that the cell cannot change.
     /// </summary>
-    private enum CellEditKind { None, Editable, Dialog, NoPrimaryKey, PrimaryKey, Bytes }
+    private enum CellEditKind { None, Editable, Json, NoPrimaryKey, PrimaryKey, Bytes }
 
     /// <summary>The value that the user changes in a cell, and the column it goes to.</summary>
     private sealed class CellEdit
@@ -1160,9 +1160,9 @@ else
         if (value is byte[] || SqlBuilder.IsBytesType(schema.Type))
             return CellEditKind.Bytes;
 
-        // A document needs more space than a cell has. The dialog gives it a multi-line field.
+        // A document needs more space than a cell has.
         if (value is JsonbText || SqlBuilder.IsJsonbType(schema.Type))
-            return CellEditKind.Dialog;
+            return CellEditKind.Json;
 
         return CellEditKind.Editable;
     }
@@ -1182,7 +1182,7 @@ else
 
     /// <summary>
     /// A double-click on a cell, or Enter or F2 on the selected cell. A cell that can change gets an
-    /// editor. A JSONB cell opens the row dialog. Each other cell of a data tab tells why it cannot
+    /// editor. A JSONB cell opens the JSON dialog. Each other cell of a data tab tells why it cannot
     /// change.
     /// </summary>
     [JSInvokable]
@@ -1223,9 +1223,9 @@ else
                 _focusEditor = true;
                 break;
 
-            case CellEditKind.Dialog:
+            case CellEditKind.Json:
                 StateHasChanged();
-                await EditRowAsync(cells);
+                await EditJsonAsync(cells, column);
                 return;
 
             case CellEditKind.NoPrimaryKey:
@@ -1343,34 +1343,101 @@ else
     }
 
     /// <summary>
+    /// Opens the JSON dialog on one cell. The dialog stays open until its save succeeds, so an error of
+    /// the server does not lose the document.
+    /// </summary>
+    private async Task EditJsonAsync(object?[] row, int column)
+    {
+        if (_columnSchemas[column] is not { } schema)
+            return;
+
+        var parameters = new DialogParameters<EditJsonDialog>
+        {
+            { x => x.Column, schema.Name },
+            { x => x.Document, At(row, column) as JsonbText? },
+            { x => x.AllowNull, SqlBuilder.IsNullable(schema) },
+            { x => x.Save, text => SaveJsonAsync(row, column, text) },
+        };
+
+        // The dialog has its own rule for Escape, and a click beside it must not discard the changes.
+        var options = new DialogOptions
+        {
+            CloseOnEscapeKey = false,
+            BackdropClick = false,
+            MaxWidth = MaxWidth.Medium,
+            FullWidth = true,
+        };
+
+        IDialogReference dialog = await DialogService.ShowAsync<EditJsonDialog>("Edit JSON", parameters, options);
+        await dialog.Result;
+
+        _focusGrid = true;
+        StateHasChanged();
+    }
+
+    private async Task<string?> SaveJsonAsync(object?[] row, int column, string? text)
+    {
+        CellUpdate update = await UpdateCellAsync(row, column, text, isNull: text is null);
+        StateHasChanged();
+        return update.Error;
+    }
+
+    /// <summary>The result of an UPDATE of one cell. <c>RowGone</c>: no row has the primary key now.</summary>
+    private readonly record struct CellUpdate(string? Error, bool RowGone = false);
+
+    /// <summary>Saves the cell editor, or sets a cell to NULL from the menu.</summary>
+    private async Task SaveCellAsync(object?[] row, int column, string? text, bool isNull, CellEdit? edit, string move)
+    {
+        if (edit is not null)
+            edit.Saving = true;
+
+        CellUpdate update = await UpdateCellAsync(row, column, text, isNull);
+
+        if (edit is not null)
+            edit.Saving = false;
+
+        if (update.RowGone)
+        {
+            if (edit is not null && ReferenceEquals(_edit, edit))
+                _edit = null;
+            Snackbar.Add(update.Error!, Severity.Warning);
+            StateHasChanged();
+            return;
+        }
+
+        if (update.Error is not null)
+        {
+            Fail(edit, update.Error, move);
+            return;
+        }
+
+        if (edit is not null)
+            CloseEdit(edit, move);
+        else
+            StateHasChanged();
+    }
+
+    /// <summary>
     /// Runs <c>UPDATE … SET column = value WHERE primary key … RETURNING *</c> for one cell, and writes
     /// the returned row into the grid's row. The query does not run again, so the scroll position and
     /// the rows of "Fetch more" stay. In an open transaction, the UPDATE is part of the transaction.
     /// </summary>
-    private async Task SaveCellAsync(object?[] row, int column, string? text, bool isNull, CellEdit? edit, string move)
+    private async Task<CellUpdate> UpdateCellAsync(object?[] row, int column, string? text, bool isNull)
     {
         if (TableContext is null || Result is null || column >= _columnSchemas.Length || _columnSchemas[column] is not { } schema)
-            return;
+            return new CellUpdate("The result changed, so the cell cannot change now.");
 
         if (!SqlBuilder.TryValidateField(text, schema.Type, SqlBuilder.IsNullable(schema), isNull, out string? error))
-        {
-            Fail(edit, error ?? "The value is not correct for the column type.", move);
-            return;
-        }
+            return new CellUpdate(error ?? "The value is not correct for the column type.");
 
         List<(string Column, object? Value)> pk = BuildPrimaryKeyValues(row);
         if (pk.Count == 0)
-        {
-            Fail(edit, "The result does not hold the primary key of the row.", move);
-            return;
-        }
+            return new CellUpdate("The result does not hold the primary key of the row.");
 
         string table = TableContext.Table;
         string sql = SqlBuilder.BuildUpdateFromText(table, [(schema.Name, text, schema.Type, isNull)], pk, returnRow: true);
 
         _saving = true;
-        if (edit is not null)
-            edit.Saving = true;
         StateHasChanged();
 
         QueryResultModel result;
@@ -1385,33 +1452,18 @@ else
         finally
         {
             _saving = false;
-            if (edit is not null)
-                edit.Saving = false;
         }
 
         if (!result.Success)
-        {
-            Fail(edit, result.ErrorMessage ?? "The update failed.", move);
-            return;
-        }
+            return new CellUpdate(result.ErrorMessage ?? "The update failed.");
 
         if (result.Rows.Count == 0)
-        {
-            if (edit is not null && ReferenceEquals(_edit, edit))
-                _edit = null;
-            Snackbar.Add($"No row of {table} has this primary key now, so nothing changed. Run the query again to see the table.", Severity.Warning);
-            StateHasChanged();
-            return;
-        }
+            return new CellUpdate($"No row of {table} has this primary key now, so nothing changed. Run the query again to see the table.", RowGone: true);
 
         WriteReturnedRow(row, result);
         _savedCells.Add((row, column));
         NoteTransaction();
-
-        if (edit is not null)
-            CloseEdit(edit, move);
-        else
-            StateHasChanged();
+        return new CellUpdate(null);
     }
 
     /// <summary>

@@ -75,9 +75,9 @@ it first.
   text after you paste it.
 - On a page that is not `https` and not `localhost`, the browser has no clipboard API. The console
   then uses an older copy method that most browsers still allow.
-- In a data tab, the menu also has *Edit cell*, *Set to NULL*, *Edit row* and *Delete row*. A
-  double-click on a cell, or **Enter** or **F2** on the selected cell, opens an editor in the cell
-  (see [Edit rows](schema-browser.md#edit-rows)).
+- In a data tab, the menu also has *Edit cell* (*Edit JSON* on a `JSONB` cell), *Set to NULL*, *Edit row*
+  and *Delete row*. A double-click on a cell, or **Enter** or **F2** on the selected cell, opens an editor
+  in the cell, or the JSON dialog (see [Edit rows](schema-browser.md#edit-rows)).
 
 ## Query plans
 
