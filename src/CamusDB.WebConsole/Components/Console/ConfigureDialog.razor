@@ -24,7 +24,8 @@
             <MudTextField @bind-Value="_database"
                           Label="Database"
                           Variant="Variant.Outlined"
-                          Immediate="true" />
+                          Immediate="true"
+                          HelperText="A database name, or database@edition to use a schema edition (shop@v2)." />
             @if (!Session.EndpointLocked)
             {
                 <MudSelect T="string" @bind-Value="_protocol" Label="Protocol" Variant="Variant.Outlined">
@@ -185,7 +186,7 @@
     protected override async Task OnInitializedAsync()
     {
         _endpoint = Session.Endpoint;
-        _database = Session.Database;
+        _database = Session.ConnectionDatabase;
         _protocol = Session.Protocol;
         _timeoutSeconds = Session.TimeoutSeconds;
         _maxRows = Session.MaxRows;
@@ -249,7 +250,7 @@
             string identity = Session.IsAuthenticated
                 ? Session.UsesSuppliedToken ? " as a token holder" : $" as {Session.User}"
                 : "";
-            string where = Session.EndpointLocked ? Session.Database : $"{Session.Database} @ {Session.Endpoint}";
+            string where = Session.EndpointLocked ? Session.ConnectionDatabase : $"{Session.ConnectionDatabase} at {Session.Endpoint}";
             Snackbar.Add($"Connected to {where}{identity}", Severity.Success);
             MudDialog.Close(DialogResult.Ok(true));
         }

@@ -119,7 +119,8 @@ public sealed class SchemaCompletionSource : IDisposable
     /// </summary>
     private void ResetIfSessionMoved()
     {
-        string key = $"{Volatile.Read(ref _generation)}\n{_session.Endpoint}\n{_session.Database}\n{_session.User}";
+        // An edition has its own names, so the database and the edition key the cache.
+        string key = $"{Volatile.Read(ref _generation)}\n{_session.Endpoint}\n{_session.ConnectionDatabase}\n{_session.User}";
         if (string.Equals(key, _cacheKey, StringComparison.Ordinal))
             return;
 

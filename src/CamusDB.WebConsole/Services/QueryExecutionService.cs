@@ -144,7 +144,12 @@ public sealed class QueryExecutionService
         CancellationToken cancellationToken)
     {
         if (!_session.InTransaction)
+        {
+            if (sql is not null && SqlScript.IsBeginEdition(sql))
+                return QueryResultModel.Failure(BeginEditionOutsideTransaction, null, total.Elapsed);
+
             return await run(null).ConfigureAwait(false);
+        }
 
         try
         {
@@ -159,7 +164,12 @@ public sealed class QueryExecutionService
         {
             // The transaction can end while the statement waits for its turn.
             if (_session.Transaction is not { } transaction)
+            {
+                if (sql is not null && SqlScript.IsBeginEdition(sql))
+                    return QueryResultModel.Failure(BeginEditionOutsideTransaction, null, total.Elapsed);
+
                 return await run(null).ConfigureAwait(false);
+            }
 
             if (_session.UnresolvedFinalize is { } unresolved)
                 return QueryResultModel.Failure(UnresolvedFinalizeMessage(unresolved), null, total.Elapsed);
@@ -208,6 +218,14 @@ public sealed class QueryExecutionService
             _schemaChanges.Notify(new SchemaChange { Databases = [database] });
     }
 
+    /// <summary>
+    /// The refusal of <c>BEGIN EDITION</c> with no open transaction. The server needs it as the first
+    /// schema statement of an explicit transaction, and the <c>COMMIT</c> publishes the edition.
+    /// </summary>
+    private const string BeginEditionOutsideTransaction =
+        "BEGIN EDITION starts an edition block, which is an explicit transaction. Run BEGIN first, then "
+        + "BEGIN EDITION, the schema statements of the migration and COMMIT.";
+
     /// <summary>The refusal of a statement while a COMMIT or ROLLBACK has no known outcome.</summary>
     private static string UnresolvedFinalizeMessage(string unresolved) =>
         $"The outcome of the last {unresolved} is not known yet (CADB0509). Run {unresolved} again to "
@@ -215,21 +233,22 @@ public sealed class QueryExecutionService
         + "the writes can already be committed. The transaction is still open.";
 
     /// <summary>
-    /// Why the statement cannot run in the open transaction, or null when it can. A statement on a
-    /// whole database (<c>CREATE</c>, <c>DROP</c>, <c>ALTER</c> or <c>RENAME DATABASE</c>) is refused.
-    /// The console sends <c>CREATE</c> and <c>DROP DATABASE</c> to admin endpoints that take no
-    /// transaction, and the server runs the others outside every transaction. So each one commits at
-    /// once. A rename of the transaction's own database also leaves the transaction on a name that is
-    /// gone. Each other statement goes to the server in the transaction, and the server accepts or
-    /// refuses it.
+    /// Why the statement cannot run in the open transaction, or null when it can. A server-level
+    /// statement that commits at once (<see cref="TransactionScope.Refused"/>) is refused here: database
+    /// statements, <c>COMMENT ON DATABASE</c>, users, grants on tables and databases, and cluster
+    /// settings. The server refuses each one with <c>CADB0538</c> too, but its refusal aborts the
+    /// transaction, and the refusal here keeps it open. The console also sends <c>CREATE</c> and
+    /// <c>DROP DATABASE</c> to admin endpoints that take no transaction, so the server would not see the
+    /// transaction for them. Each other statement goes to the server in the transaction, and the server
+    /// accepts or refuses it.
     /// </summary>
     private static string? TransactionRefusal(string sql)
     {
-        if (SqlScript.SchemaEffectOf(sql) != SchemaEffect.Databases)
+        if (SqlScript.TransactionScopeOf(sql) != TransactionScope.Refused)
             return null;
 
-        return $"{SqlScript.FirstWord(sql)} DATABASE cannot run in a transaction, because a ROLLBACK cannot undo it. "
-            + "Commit the transaction or roll it back first.";
+        return $"{SqlScript.ServerStatementName(sql)} cannot run in a transaction, because it commits at once and "
+            + "a ROLLBACK cannot undo it. Commit the transaction or roll it back first.";
     }
 
     /// <summary>
@@ -461,8 +480,12 @@ public sealed class QueryExecutionService
     /// </summary>
     private string? TransactionNote(string sql) => SqlScript.TransactionScopeOf(sql) switch
     {
-        TransactionScope.Server =>
-            "CamusDB commits this statement at once, also in a transaction, so a ROLLBACK does not undo it.",
+        TransactionScope.SchemaDdl when SqlScript.IsBeginEdition(sql) =>
+            "The edition block started. COMMIT publishes the new edition, and ROLLBACK discards it. "
+            + "The block refuses row writes. Select the edition with Use edition in the Editions dialog of the database.",
+        TransactionScope.Immediate =>
+            "CamusDB runs this statement at once, beside the transaction, so a ROLLBACK does not undo it. "
+            + "The transaction is still open.",
         TransactionScope.SchemaDdl => _session.TransactionalDdl switch
         {
             true => "The schema change is part of the transaction: a ROLLBACK undoes it. "

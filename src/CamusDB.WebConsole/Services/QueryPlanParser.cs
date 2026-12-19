@@ -46,6 +46,12 @@ public static class QueryPlanParser
     private static readonly Regex RightInListKey = DetailKey("right-in-list");
     private static readonly Regex CteKey = DetailKey("cte");
     private static readonly Regex LateralKey = DetailKey("lateral");
+    private static readonly Regex KindKey = DetailKey("kind");
+
+    // build=<alias>, or build=(<alias>, <alias>, …) for a left build of two or more tables, whose
+    // commas are inside the parentheses.
+    private static readonly Regex BuildKey = new(@"(?:^|,\s)build=(?<value>\([^)]*\)|[^,]+)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // range-seek=<index>(<bounds>): only the index name, because the bounds are an expression.
     private static readonly Regex RangeSeekKey = new(@"(?:^|,\s)range-seek=(?<value>[^(,]+)",
@@ -388,8 +394,8 @@ public static class QueryPlanParser
 
     /// <summary>
     /// Names a join's second input from the detail text. Only the facts each operator states without
-    /// doubt are used. A hash join's <c>build=</c> is not one of them: when the left side builds, it
-    /// names the left input, so it says nothing about which alias the right input is.
+    /// doubt are used. A hash join's <c>build=</c> never names the right input when the left side
+    /// builds, so it gives only the role of the right input (<see cref="HashJoinRole"/>).
     /// </summary>
     private static (string? Side, string? Detail) DescribeSideInput(string name, string detail)
     {
@@ -406,7 +412,7 @@ public static class QueryPlanParser
                 return ("Right input", Value(IndexKey, detail) is { } lookupIndex ? $"looked up in index {lookupIndex}" : null);
 
             case "hash-join":
-                return ("Right input", RightAccess(detail));
+                return ("Right input", Facts(RightAccess(detail), HashJoinRole(detail)));
 
             case "merge-join":
                 return ("Right input", Value(RightOrderKey, detail) switch
@@ -435,6 +441,40 @@ public static class QueryPlanParser
         Value(RightIndexKey, detail) is { } index ? $"read through index {index}"
         : Value(RightInListKey, detail) is { } inList ? $"IN list through index {inList}"
         : null;
+
+    /// <summary>
+    /// What the right input of a hash join does with the hash table, or null when the detail does not
+    /// say. The server names a filter on the right table by its role: <c>build-filter=</c> when the right
+    /// table builds, <c>probe-filter=</c> when the left side builds. A left outer join always builds the
+    /// right table. A left build of two or more tables prints <c>build=(b, p)</c>, and a left input with no
+    /// table prints <c>build=left</c>. A single alias with no filter can name either side, so it says
+    /// nothing.
+    ///
+    /// <para>The tables of the build are named only in the <c>(b, p)</c> form. Before CamusDB 1b9a806f, a
+    /// left build whose input was an index scan printed the alias of the right table, so a single alias
+    /// next to <c>probe-filter=</c> can be wrong on an older server.</para>
+    /// </summary>
+    private static string? HashJoinRole(string detail)
+    {
+        if (Value(BuildKey, detail) is not { } build)
+            return null;
+
+        bool rightBuilds = HasKey(detail, "build-filter") || Value(KindKey, detail) == "left-outer";
+        bool leftBuilds = HasKey(detail, "probe-filter") || build.StartsWith('(') || build == "left";
+
+        if (rightBuilds == leftBuilds)
+            return null;
+
+        if (rightBuilds)
+            return "builds the hash table";
+
+        return build.StartsWith('(') && build.EndsWith(')')
+            ? $"probes the hash table built from {build[1..^1]}"
+            : "probes the hash table of the left input";
+    }
+
+    private static bool HasKey(string detail, string key) =>
+        Regex.IsMatch(detail, $@"(?:^|,\s){Regex.Escape(key)}=", RegexOptions.CultureInvariant);
 
     /// <summary>A LATERAL right side runs for each left row; a body of expressions only runs no subquery.</summary>
     private static string? Lateral(string detail)

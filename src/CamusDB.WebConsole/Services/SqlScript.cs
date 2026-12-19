@@ -36,10 +36,18 @@ public enum TransactionScope
     SchemaDdl,
 
     /// <summary>
-    /// Users, grants, <c>FLUSH</c>, cluster settings, <c>CANCEL QUERY</c>, <c>KILL TRANSACTION</c> and
-    /// <c>COMMENT ON DATABASE</c>. They always commit at once.
+    /// <c>FLUSH PRIVILEGES</c>, <c>FLUSH SESSIONS</c>, <c>CANCEL QUERY</c>, <c>KILL TRANSACTION</c>, and a
+    /// <c>GRANT</c> or <c>REVOKE</c> to a user on a function, a procedure or an extension. The server runs
+    /// them at once, beside the transaction, and the transaction stays open.
     /// </summary>
-    Server,
+    Immediate,
+
+    /// <summary>
+    /// A server-level statement that the server refuses inside an explicit transaction with
+    /// <c>CADB0538</c>: database statements, <c>COMMENT ON DATABASE</c>, users, the other grants, and
+    /// cluster settings. The refusal aborts the transaction on the server.
+    /// </summary>
+    Refused,
 }
 
 /// <summary>A statement that starts or ends the session's explicit transaction.</summary>
@@ -291,6 +299,7 @@ public static class SqlScript
                 _ => SchemaEffect.Objects,
             },
             "COMMENT" => SchemaEffect.Objects,
+            "BEGIN" => second == "EDITION" ? SchemaEffect.Objects : SchemaEffect.None,
             _ => SchemaEffect.None,
         };
     }
@@ -348,7 +357,10 @@ public static class SqlScript
 
         return first switch
         {
-            "BEGIN" => alone ? TransactionStatement.Begin : TransactionStatement.Unsupported,
+            // BEGIN EDITION 'v2' is a schema statement that starts an edition block inside the transaction.
+            "BEGIN" => alone ? TransactionStatement.Begin
+                : tokens[1].Kind == TokenKind.Word && Text(tokens[1]) == "EDITION" ? TransactionStatement.None
+                : TransactionStatement.Unsupported,
             "START" => tokens.Count == 2 && tokens[1].Kind == TokenKind.Word && Text(tokens[1]) == "TRANSACTION"
                 ? TransactionStatement.Begin
                 : TransactionStatement.Unsupported,
@@ -361,17 +373,36 @@ public static class SqlScript
     }
 
     /// <summary>
+    /// True for <c>BEGIN EDITION 'name' [WITH (DEADLINE = '…')]</c>, which starts an edition block. It
+    /// must be the first schema statement of an explicit transaction, and the <c>COMMIT</c> of the
+    /// transaction publishes the new edition (the server's docs/schema-editions.md).
+    /// </summary>
+    public static bool IsBeginEdition(string sql)
+    {
+        List<string> words = LeadingWords(sql, 2);
+        return words.Count == 2 && words[0] == "BEGIN" && words[1] == "EDITION";
+    }
+
+    /// <summary>
     /// How CamusDB runs <paramref name="sql"/> inside an explicit transaction.
     /// <list type="bullet">
-    /// <item><see cref="TransactionScope.Server"/>: users, grants, <c>FLUSH PRIVILEGES</c>,
-    /// <c>FLUSH SESSIONS</c>, cluster settings, <c>CANCEL QUERY</c>, <c>KILL TRANSACTION</c> and
-    /// <c>COMMENT ON DATABASE</c>. The server runs them outside every transaction (its
-    /// <c>StatementScope.IsDatabaseScopedMutation</c>), so they commit at once.</item>
+    /// <item><see cref="TransactionScope.Refused"/>: the server-level statements of the server's
+    /// <c>StatementScope.IsDatabaseScopedMutation</c> that commit at once in transactions of their own:
+    /// <c>CREATE</c>, <c>DROP</c>, <c>ALTER</c> and <c>RENAME DATABASE</c>, <c>COMMENT ON DATABASE</c>,
+    /// users, grants on tables and databases, and cluster settings. Inside an explicit transaction the
+    /// server refuses them with <c>CADB0538</c>, and the refusal aborts the transaction
+    /// (its <c>StatementScope.RefuseInOpenTransaction</c>).</item>
+    /// <item><see cref="TransactionScope.Immediate"/>: <c>FLUSH PRIVILEGES</c>, <c>FLUSH SESSIONS</c>,
+    /// <c>CANCEL QUERY</c> and <c>KILL TRANSACTION</c>, which run beside the transaction, and a
+    /// <c>GRANT</c> or <c>REVOKE</c> to a user on a function, a procedure or an extension. Each one commits
+    /// at once, and the transaction stays open.</item>
     /// <item><see cref="TransactionScope.SchemaDdl"/>: schema DDL. With the cluster setting
     /// <c>transactional_ddl_enabled</c> on (the default), the statement commits and rolls back with the
     /// transaction, or the server refuses it with <c>CADB0538</c>. With the setting off, the server
     /// commits each statement at once in an internal transaction of its own.</item>
-    /// <item><see cref="TransactionScope.Transaction"/>: each other statement.</item>
+    /// <item><see cref="TransactionScope.Transaction"/>: each other statement. A <c>GRANT</c> or
+    /// <c>REVOKE</c> for <c>PUBLIC</c> on a function, a procedure or an extension is one of them: it
+    /// changes the schema, and it commits and rolls back with the transaction.</item>
     /// </list>
     /// </summary>
     public static TransactionScope TransactionScopeOf(string sql)
@@ -385,18 +416,66 @@ public static class SqlScript
 
         return words[0] switch
         {
-            "GRANT" or "REVOKE" => TransactionScope.Server,
-            "CREATE" or "ALTER" or "DROP" => second == "USER" ? TransactionScope.Server : TransactionScope.SchemaDdl,
-            "COMMENT" => second == "ON" && third == "DATABASE" ? TransactionScope.Server : TransactionScope.SchemaDdl,
-            "RENAME" or "TRUNCATE" => TransactionScope.SchemaDdl,
+            "GRANT" or "REVOKE" => GrantScope(sql, words[0]),
+            "CREATE" or "ALTER" or "DROP" => second is "USER" or "DATABASE" ? TransactionScope.Refused : TransactionScope.SchemaDdl,
+            "COMMENT" => second == "ON" && third == "DATABASE" ? TransactionScope.Refused : TransactionScope.SchemaDdl,
+            "RENAME" => second == "DATABASE" ? TransactionScope.Refused : TransactionScope.SchemaDdl,
+            "TRUNCATE" => TransactionScope.SchemaDdl,
+            "BEGIN" => second == "EDITION" ? TransactionScope.SchemaDdl : TransactionScope.Transaction,
             "SET" or "RESET" => second == "CLUSTER" && third == "SETTING"
-                ? TransactionScope.Server
+                ? TransactionScope.Refused
                 : TransactionScope.Transaction,
-            "FLUSH" => second is "PRIVILEGES" or "SESSIONS" ? TransactionScope.Server : TransactionScope.Transaction,
-            "CANCEL" => second == "QUERY" ? TransactionScope.Server : TransactionScope.Transaction,
-            "KILL" => second == "TRANSACTION" ? TransactionScope.Server : TransactionScope.Transaction,
+            "FLUSH" => second is "PRIVILEGES" or "SESSIONS" ? TransactionScope.Immediate : TransactionScope.Transaction,
+            "CANCEL" => second == "QUERY" ? TransactionScope.Immediate : TransactionScope.Transaction,
+            "KILL" => second == "TRANSACTION" ? TransactionScope.Immediate : TransactionScope.Transaction,
             _ => TransactionScope.Transaction,
         };
+    }
+
+    /// <summary>
+    /// The name of a <see cref="TransactionScope.Refused"/> statement for a message, as the server's
+    /// <c>CADB0538</c> refusal names it: <c>CREATE USER</c>, <c>DROP DATABASE</c>, <c>SET CLUSTER SETTING</c>.
+    /// </summary>
+    public static string ServerStatementName(string sql)
+    {
+        List<string> words = LeadingWords(sql, 3);
+        string first = words.Count > 0 ? words[0] : "";
+        string second = words.Count > 1 ? words[1] : "";
+
+        return first switch
+        {
+            "GRANT" or "REVOKE" => first,
+            "COMMENT" => "COMMENT ON DATABASE",
+            "SET" or "RESET" => $"{first} CLUSTER SETTING",
+            "ALTER" when second == "DATABASE" => "ALTER DATABASE",
+            _ => $"{first} {second}",
+        };
+    }
+
+    /// <summary>
+    /// The scope of a <c>GRANT</c> or a <c>REVOKE</c>. Only one on a function, a procedure or an extension
+    /// can run in an explicit transaction. For <c>PUBLIC</c> it is a schema change of the transaction; for
+    /// a user it commits at once. Every other grant is refused. The object kind is the word after the
+    /// first <c>ON</c>, and the grantee is the word after the last <c>TO</c> (grant) or <c>FROM</c>
+    /// (revoke).
+    /// </summary>
+    private static TransactionScope GrantScope(string sql, string verb)
+    {
+        List<string> words = [];
+        foreach (Token token in Tokenize(sql))
+        {
+            if (token.Kind == TokenKind.Word)
+                words.Add(sql[token.Start..token.End].ToUpperInvariant());
+        }
+
+        int on = words.IndexOf("ON");
+        if (on < 0 || on + 1 >= words.Count || words[on + 1] is not ("FUNCTION" or "PROCEDURE" or "EXTENSION"))
+            return TransactionScope.Refused;
+
+        int target = words.LastIndexOf(verb == "GRANT" ? "TO" : "FROM");
+        bool forPublic = target > on && target + 1 < words.Count && words[target + 1] == "PUBLIC";
+
+        return forPublic ? TransactionScope.Transaction : TransactionScope.Immediate;
     }
 
     /// <summary>The first words of the statement, upper case, up to the first token that is not a word.</summary>

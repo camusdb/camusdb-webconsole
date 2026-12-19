@@ -12,6 +12,8 @@ The sidebar shows the databases, and the tables, sequences and functions of each
 | Sequences | `SHOW SEQUENCES`. They come after the tables |
 | Functions | `SHOW FUNCTIONS`. They come after the sequences |
 | Triggers | `SHOW TRIGGERS ON`. They come after the foreign keys of their table |
+| Database aliases | `SHOW DATABASE ALIASES` |
+| Schema editions | `SHOW EDITIONS`, with the tables of a database |
 
 - Hover a foreign key to see its columns, its parent table and its `ON DELETE` and `ON UPDATE`
   actions.
@@ -37,7 +39,7 @@ Each *Drop* item asks for confirmation.
 
 | Object | Items |
 | --- | --- |
-| Database | *Create a Table*, *Create a Function*, *Rename Database*, *Drop Database* |
+| Database | *Create a Table*, *Create a Function*, *Schema Editions*, *Rename Database*, *Drop Alias 'name'* (one for each alias), *Drop Database* |
 | Table | *Edit/View Data*, *Rename Table*, *Drop Table*, *Export Table*, *Add a Column*, *Add an Index*, *Add a Foreign Key*, *Add a Trigger* |
 | Column | *Rename Column* |
 | Index | *Rename Index* |
@@ -119,10 +121,66 @@ All rename items open one dialog. It shows the statement before it runs:
   backticks.
 - The dialog refuses a name that another object of the same type has. It also refuses a change of
   letter case only.
-- If you rename the session database, the session moves to the new name.
+- If you rename the session database, the session moves to the new name. It keeps its
+  [schema edition](#schema-editions).
+- *Rename Database* can keep the old name as an alias. See [Database aliases](#database-aliases).
 - When a sequence gets a new name, the server updates each column `DEFAULT nextval('…')` that uses it.
 - Open tabs, saved SQL and the query history keep the old name.
 - A foreign key has no rename statement, so it has no *Rename* item.
+
+## Database aliases
+
+A database alias is an old name of a renamed database. A client that sends the old name reaches the
+renamed database. The server's `docs/databases.md` gives all the rules.
+
+- To make an alias, select *Keep 'name' as an alias* in the *Rename Database* dialog. The statement
+  is `RENAME DATABASE old TO new WITH (ALIAS = true)`.
+- An optional deadline, such as `7 days`, adds `DEADLINE = '7 days'`. The server removes the alias
+  when the deadline passes. Without a deadline, the alias stays until you drop it.
+- A database with aliases shows a link icon. Hover the icon to see each alias and its deadline.
+- *Drop Alias 'name'* runs `ALTER DATABASE … DROP ALIAS …`. Only a superuser can run it. A client
+  that still sends the old name then gets `CADB0010`.
+- An alias reserves its name. The rename dialog refuses the name of an alias of another database.
+  A rename back to an alias of the same database removes that alias.
+- A database has at most 8 aliases.
+- The session can use an alias as its database, from **Configure** or from `CamusDB:Database`. The
+  tree marks the renamed database as active. An action in the tree moves the session to the current
+  name of the database.
+- A server older than aliases refuses `SHOW DATABASE ALIASES`. The tree then shows no aliases.
+
+## Schema editions
+
+A schema edition is a named version of the schema of a database. During a migration, the old version
+of an application uses the previous edition, and the new version uses the new edition. Each database
+starts with the edition `base`. The server's `docs/schema-editions.md` gives all the rules.
+
+The tree reads `SHOW EDITIONS` with the tables of a database. During a live migration, the database
+shows a badge with the name of the new edition, such as `→ v2`.
+
+*Schema Editions* opens a dialog with the editions of the database, the newest first. Each row shows
+the state, the parent edition, the creation time, the deadline, and the request counts of all nodes.
+Times are in UTC.
+
+| Button | What it does |
+| --- | --- |
+| *Use* | The console sends `database@edition` with each statement. The header shows the edition next to the database. |
+| *Use no edition* | The console sends the database name only. During a migration, the server finds each name in the previous edition first, then in the new one. |
+| *Changes* | Shows `SHOW EDITION 'name'`: each change of the live migration and what a rollback does to it. |
+| *Deadline* | Runs `ALTER DATABASE … ALTER EDITION … SET (DEADLINE = …)`. *Remove deadline* sets `'none'`. A new deadline also opens a previous edition that the old deadline closed. |
+| *Complete* | Runs `ALTER DATABASE … COMPLETE EDITION`, after a confirmation. You cannot undo it. If the server refuses because a client used the previous edition a short time ago (`CADB0859`), the dialog offers *Complete with FORCE*. |
+| *Roll back* | Runs `ALTER DATABASE … ROLLBACK EDITION`, after a confirmation. The dialog shows the warning that names the objects that the server dropped. |
+| *Open in editor* | Puts an edition block into the active tab: `BEGIN`, `BEGIN EDITION 'name'`, a place for the schema statements, and `COMMIT`. Run it with **Run script**. |
+
+- The console's own statements count as use of its edition. A completion while the console uses the
+  previous edition is refused with `CADB0859`. Select the new edition, or use FORCE.
+- After a completion or a rollback, the server refuses the edition that it removed. A console on that
+  edition goes to no edition.
+- A switch to another database clears the edition. A database has its own editions.
+- The edition is not kept after a reload of the page. To start with an edition, write
+  `database@edition` in **Configure** or in `CamusDB:Database`.
+- With an edition, the tree shows the names of that edition. With no edition during a migration,
+  `SHOW TABLES` lists the names of both editions.
+- A server older than editions refuses `SHOW EDITIONS`. The tree then shows no editions.
 
 ## Edit rows
 

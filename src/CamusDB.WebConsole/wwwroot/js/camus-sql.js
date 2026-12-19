@@ -198,7 +198,7 @@
             'JSON_EACH', 'JSON_EACH_TEXT', 'JSON_EXTRACT', 'JSON_EXTRACT_PATH', 'JSON_EXTRACT_PATH_TEXT', 'JSON_OBJECT',
             'JSON_OBJECT_AGG', 'JSON_OBJECT_KEYS', 'JSON_STRIP_NULLS', 'JSON_TYPE', 'JSON_TYPEOF', 'JSON_VALID',
             'JSON_VALUE', 'JUSTIFY_DAYS', 'JUSTIFY_HOURS', 'JUSTIFY_INTERVAL', 'L2_DISTANCE', 'LAG', 'LASTVAL', 'LAST_DAY', 'LAST_VALUE',
-            'LEAD', 'LENGTH', 'LOWER', 'LTRIM', 'MAKEDATE', 'MAKE_DATE',
+            'LEAD', 'LENGTH', 'LOCALTIMESTAMP', 'LOWER', 'LTRIM', 'MAKEDATE', 'MAKE_DATE',
             'MAKE_INTERVAL', 'MAKE_TIMESTAMP', 'MAX', 'MD5', 'MIN', 'MINUTE', 'MOD',
             'MONTH', 'MONTHNAME', 'NEXTVAL', 'NOW', 'NTH_VALUE', 'NTILE',
             'NULLIF', 'NVL', 'OCTET_LENGTH', 'PERCENT_RANK', 'PI', 'POSITION', 'POW',
@@ -360,7 +360,14 @@
             phrases: [
                 // SHOW ENGINE STATS, SHOW SLOW QUERIES, SHOW USERS, SHOW PARTITIONS, SHOW RANGES FROM ... and the
                 // others in show_stmt. No user name ever follows SHOW directly, so these are safe.
-                [/SHOW\s+(?:ENGINE\s+STATS|STATEMENT\s+STATS|CLUSTER\s+(?:SETTINGS|QUERIES|CONNECTIONS|TRANSACTIONS)|SLOW\s+QUERIES|INDEX\s+USAGE|STATISTICS|VARIABLES|USERS|QUERIES|CONNECTIONS|TRANSACTIONS|EXTENSIONS|PARTITIONS|RANGES|RANGE)\b/i, 'keyword'],
+                [/SHOW\s+(?:ENGINE\s+STATS|STATEMENT\s+STATS|CLUSTER\s+(?:SETTINGS|QUERIES|CONNECTIONS|TRANSACTIONS|MEMBERS)|DATABASE\s+ALIASES|SLOW\s+QUERIES|INDEX\s+USAGE|STATISTICS|VARIABLES|USERS|QUERIES|CONNECTIONS|TRANSACTIONS|EXTENSIONS|PARTITIONS|RANGES|RANGE|EDITIONS|EDITION)\b/i, 'keyword'],
+
+                // Schema editions: BEGIN EDITION 'v2', and ALTER DATABASE d COMPLETE EDITION 'v2',
+                // ROLLBACK EDITION 'v2' or ALTER EDITION 'v2' SET (DEADLINE = '...'). EDITION and COMPLETE
+                // are plain identifiers, so the string after EDITION is what pins the phrase. ALTER
+                // DATABASE d DROP ALIAS a removes the old name that a rename kept.
+                [/(?:BEGIN|COMPLETE|ROLLBACK|ALTER)\s+EDITION(?=\s*')/i, 'keyword'],
+                [/DROP\s+ALIAS\b/i, 'keyword'],
                 // SHOW RANGE FROM TABLE t FOR ROW (1). The '(' keeps SHOW GRANTS FOR row plain.
                 [/FOR\s+ROW(?=\s*\()/i, 'keyword'],
 

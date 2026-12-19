@@ -17,6 +17,120 @@ public sealed class SchemaExplorerService(CamusSessionService session)
             .ToList();
     }
 
+    /// <summary>
+    /// Lists the aliases of the databases that the caller can see (<c>SHOW DATABASE ALIASES</c>). A
+    /// server older than aliases refuses the statement, so a failure gives an empty list.
+    /// </summary>
+    public async Task<IReadOnlyList<DatabaseAliasInfo>> ListDatabaseAliasesAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using CamusCommand command = session.GetConnection().CreateCamusCommand("SHOW DATABASE ALIASES");
+            await using CamusDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            Dictionary<string, int> ordinals = BuildOrdinalMap(reader);
+            List<DatabaseAliasInfo> aliases = [];
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                string alias = ReadField(reader, ordinals, "alias") ?? "";
+                string database = ReadField(reader, ordinals, "database") ?? "";
+                if (alias.Length == 0 || database.Length == 0)
+                    continue;
+
+                string? deadline = ReadField(reader, ordinals, "deadline");
+                aliases.Add(new DatabaseAliasInfo
+                {
+                    Alias = alias,
+                    Database = database,
+                    CreatedAt = ReadField(reader, ordinals, "created_at"),
+                    // The server writes "never" for an alias with no deadline.
+                    Deadline = string.Equals(deadline, "never", StringComparison.OrdinalIgnoreCase) ? null : deadline,
+                });
+            }
+
+            return aliases.OrderBy(a => a.Alias, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Lists the editions of the session database, the newest first (<c>SHOW EDITIONS</c>). The
+    /// statement needs <c>SELECT</c> on the database. It works with the database name alone, also
+    /// after the deadline closed the previous edition.
+    /// </summary>
+    public async Task<EditionList> ListEditionsAsync(CancellationToken cancellationToken = default)
+    {
+        string database = session.Database;
+        await using CamusCommand command = session.GetConnection().CreateCamusCommand("SHOW EDITIONS");
+        await using CamusDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        Dictionary<string, int> ordinals = BuildOrdinalMap(reader);
+        List<EditionInfo> editions = [];
+
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            string name = ReadField(reader, ordinals, "name") ?? "";
+            if (name.Length == 0)
+                continue;
+
+            editions.Add(new EditionInfo
+            {
+                Number = ReadLong(reader, ordinals, "number"),
+                Name = name,
+                State = ReadField(reader, ordinals, "state") ?? "",
+                Parent = ReadField(reader, ordinals, "parent"),
+                CreatedAt = ReadField(reader, ordinals, "created_at"),
+                StateChangedAt = ReadField(reader, ordinals, "state_changed_at"),
+                Deadline = ReadField(reader, ordinals, "deadline"),
+                PreviousRefusedAt = ReadField(reader, ordinals, "previous_refused_at"),
+                IsDefault = string.Equals(ReadField(reader, ordinals, "is_default"), "true", StringComparison.OrdinalIgnoreCase),
+                LastError = ReadField(reader, ordinals, "last_error"),
+                Requests = ReadLong(reader, ordinals, "requests"),
+                LastRequestAt = ReadField(reader, ordinals, "last_request_at"),
+                UnnamedRequests = ReadLong(reader, ordinals, "unnamed_requests"),
+                LastUnnamedRequestAt = ReadField(reader, ordinals, "last_unnamed_request_at"),
+                UnansweredNodes = ReadLong(reader, ordinals, "unanswered_nodes"),
+            });
+        }
+
+        return new EditionList
+        {
+            Database = database,
+            Editions = editions.OrderByDescending(e => e.Number).ToList(),
+        };
+    }
+
+    /// <summary>Lists the changes of the live migration of an edition (<c>SHOW EDITION 'name'</c>).</summary>
+    public async Task<IReadOnlyList<EditionChange>> ListEditionChangesAsync(string edition, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(edition);
+
+        await using CamusCommand command = session.GetConnection().CreateCamusCommand($"SHOW EDITION {SqlBuilder.QuoteString(edition)}");
+        await using CamusDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        Dictionary<string, int> ordinals = BuildOrdinalMap(reader);
+        List<EditionChange> changes = [];
+
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            changes.Add(new EditionChange
+            {
+                Kind = ReadField(reader, ordinals, "kind") ?? "",
+                Object = ReadField(reader, ordinals, "object"),
+                Name = ReadField(reader, ordinals, "name"),
+                PreviousName = ReadField(reader, ordinals, "previous_name"),
+                Detail = ReadField(reader, ordinals, "detail"),
+                OnRollback = ReadField(reader, ordinals, "on_rollback"),
+            });
+        }
+
+        return changes;
+    }
+
     public async Task<IReadOnlyList<string>> ListTablesAsync(CancellationToken cancellationToken = default)
     {
         List<object?[]> rows = await QueryAsync("SHOW TABLES", cancellationToken).ConfigureAwait(false);
@@ -528,6 +642,10 @@ public sealed class SchemaExplorerService(CamusSessionService session)
 
         return null;
     }
+
+    private static long ReadLong(CamusDataReader reader, Dictionary<string, int> ordinals, string name) =>
+        long.TryParse(ReadField(reader, ordinals, name), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out long value) ? value : 0;
 
     private static string GetString(object?[] row, int index)
     {

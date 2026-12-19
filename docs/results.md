@@ -110,6 +110,10 @@ server sends.
 - The second input of a join usually has no row of its own in the plan. The flow shows it as a dashed
   box next to the join, with the data that the detail text gives: its alias, its index, its subquery
   table, or `LATERAL`.
+- For a hash join, the box also says whether the right input builds the hash table or probes it. The
+  server names a filter on the right table `build-filter=` or `probe-filter=`, and a left build of two
+  or more tables `build=(b, p)`. The box names the tables of the build in that form only. When the
+  detail text does not decide, the box says nothing about the hash table.
 - A derived table or a `WITH` query on the right side of a join has a plan of its own. The join then
   gets a *Left input* box and a *Right input* box above it, each with its own flow.
 - The server computes a `WITH` query one time when the statement reads it two or more times, or when

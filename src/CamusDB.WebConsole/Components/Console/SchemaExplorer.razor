@@ -73,10 +73,21 @@
                                 </button>
                                 <MudIcon Icon="@Icons.Material.Filled.Storage" Size="Size.Small" Class="@(isActive ? "schema-db-icon-active" : null)" />
                                 <span class="schema-db-name">@db.Name</span>
+                                @if (db.Aliases.Count > 0)
+                                {
+                                    <span class="schema-db-alias" title="@AliasTitle(db)" aria-label="@AliasTitle(db)">
+                                        <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" />
+                                    </span>
+                                }
                                 <span class="schema-node-detail">@db.Tables.Count</span>
+                                @if (db.Editions?.Migration is { } migration)
+                                {
+                                    <span class="schema-db-badge schema-db-badge-migration"
+                                          title="@($"A migration to edition '{migration.Name}' is live ({migration.State}). Right-click > Schema Editions.")">→ @migration.Name</span>
+                                }
                                 @if (isActive)
                                 {
-                                    <span class="schema-db-badge">active</span>
+                                    <span class="schema-db-badge" title="@(Session.Edition is { } edition ? $"Active database, edition '{edition}'" : "Active database")">active</span>
                                 }
                             </div>
                         </ActivatorContent>
@@ -89,10 +100,21 @@
                                          OnClick="() => Defer(() => InsertCreateFunctionAsync(db))">
                                 Create a Function
                             </MudMenuItem>
+                            <MudMenuItem Icon="@Icons.Material.Filled.AccountTree"
+                                         OnClick="() => Defer(() => ShowEditionsAsync(db))">
+                                Schema Editions
+                            </MudMenuItem>
                             <MudMenuItem Icon="@Icons.Material.Filled.DriveFileRenameOutline"
                                          OnClick="() => Defer(() => RenameDatabaseAsync(db))">
                                 Rename Database
                             </MudMenuItem>
+                            @foreach (DatabaseAliasInfo alias in db.Aliases)
+                            {
+                                <MudMenuItem Icon="@Icons.Material.Filled.LinkOff"
+                                             OnClick="() => Defer(() => DropAliasAsync(db, alias))">
+                                    Drop Alias '@alias.Alias'
+                                </MudMenuItem>
+                            }
                             <MudMenuItem Icon="@Icons.Material.Filled.Delete"
                                          IconColor="Color.Error"
                                          OnClick="() => Defer(() => DropDatabaseAsync(db))">
@@ -513,10 +535,13 @@
         {
             IReadOnlyList<string> names = await Schema.ListDatabasesAsync();
             List<DbEntry> next = names.Select(n => new DbEntry { Name = n }).ToList();
+            await LoadAliasesAsync(next);
 
             string focus = Session.Database;
             DbEntry? focusDb = next.FirstOrDefault(d =>
                     string.Equals(d.Name, focus, StringComparison.OrdinalIgnoreCase))
+                ?? next.FirstOrDefault(d =>
+                    d.Aliases.Any(a => string.Equals(a.Alias, focus, StringComparison.OrdinalIgnoreCase)))
                 ?? next.FirstOrDefault();
 
             if (focusDb is not null)
@@ -544,7 +569,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             await Prefs.SetDatabaseAsync(Session.Database);
             db.Expanded = true;
             if (!db.Loaded)
@@ -594,13 +619,14 @@
         StateHasChanged();
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: activate);
+            await UseDatabaseAsync(db, notify: activate);
             IReadOnlyList<string> tables = await Schema.ListTablesAsync();
             db.Tables = tables
                 .Select(t => new TableEntry { Name = t })
                 .ToList();
             db.Sequences = await LoadSequencesAsync();
             db.Functions = await LoadFunctionsAsync();
+            db.Editions = await LoadEditionsAsync();
             db.Loaded = true;
         }
         catch (Exception ex)
@@ -621,7 +647,7 @@
         StateHasChanged();
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             table.Columns = (await Schema.ListColumnsAsync(table.Name)).ToList();
             table.Indexes = (await Schema.ListIndexesAsync(table.Name)).ToList();
             table.ForeignKeys = await LoadForeignKeysAsync(table.Name);
@@ -673,6 +699,22 @@
     }
 
     /// <summary>
+    /// Editions are secondary to the table list, as sequences are: a server older than schema
+    /// editions refuses SHOW EDITIONS, and then the database shows no edition.
+    /// </summary>
+    private async Task<EditionList?> LoadEditionsAsync()
+    {
+        try
+        {
+            return await Schema.ListEditionsAsync();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Triggers are secondary to the columns and indexes: a server older than SHOW TRIGGERS, or a
     /// user without the privilege to list them, still gets the rest of the table.
     /// </summary>
@@ -704,8 +746,19 @@
         }
     }
 
+    /// <summary>
+    /// True when the session database is <paramref name="db"/>, by its name or by one of its aliases.
+    /// </summary>
     private bool IsActiveDatabase(DbEntry db) =>
-        string.Equals(db.Name, Session.Database, StringComparison.OrdinalIgnoreCase);
+        string.Equals(db.Name, Session.Database, StringComparison.OrdinalIgnoreCase)
+        || db.Aliases.Any(a => string.Equals(a.Alias, Session.Database, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Makes <paramref name="db"/> the session database. The session keeps its edition when it is on
+    /// this database already, also when it reached the database by an alias.
+    /// </summary>
+    private Task UseDatabaseAsync(DbEntry db, bool notify) =>
+        Session.ChangeDatabaseAsync(db.Name, notify, keepEdition: IsActiveDatabase(db));
 
     private IEnumerable<TableEntry> VisibleTables(DbEntry db)
     {
@@ -824,7 +877,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             await OnInsertSql.InvokeAsync(sql);
         }
         catch (Exception ex)
@@ -875,7 +928,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             var parameters = new DialogParameters<CreateTableDialog>
             {
                 { x => x.Database, db.Name },
@@ -924,7 +977,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             if (!table.Loaded)
                 await LoadTableDetailsAsync(db, table);
 
@@ -954,7 +1007,7 @@
 
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             QueryResultModel result = await Queries.ExecuteAsync(SqlBuilder.BuildDropTable(table.Name));
             if (!result.Success)
             {
@@ -986,7 +1039,7 @@
 
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             QueryResultModel result = await Queries.ExecuteAsync(SqlBuilder.BuildDropSequence(seq.Name));
             if (!result.Success)
             {
@@ -1014,7 +1067,7 @@
 
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             QueryResultModel result = await Queries.ExecuteAsync(SqlBuilder.BuildDropFunction(fn.Name));
             if (!result.Success)
             {
@@ -1042,7 +1095,7 @@
 
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             QueryResultModel result = await Queries.ExecuteAsync(SqlBuilder.BuildDropTrigger(trg.Name, table.Name));
             if (!result.Success)
             {
@@ -1063,7 +1116,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             var parameters = new DialogParameters<ExportTableDialog>
             {
                 { x => x.Table, table.Name },
@@ -1081,7 +1134,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             if (!table.Loaded)
                 await LoadTableDetailsAsync(db, table);
 
@@ -1110,7 +1163,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             if (!table.Loaded)
                 await LoadTableDetailsAsync(db, table);
 
@@ -1145,7 +1198,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             if (!table.Loaded)
                 await LoadTableDetailsAsync(db, table);
 
@@ -1184,7 +1237,7 @@
 
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             QueryResultModel result = await Queries.ExecuteAsync(SqlBuilder.BuildDropConstraint(table.Name, fk.Name));
             if (!result.Success)
             {
@@ -1212,7 +1265,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             if (!table.Loaded)
                 await LoadTableDetailsAsync(db, table);
 
@@ -1239,7 +1292,8 @@
         string currentName,
         IEnumerable<string> siblings,
         Func<string, string> buildSql,
-        string? warning = null)
+        string? warning = null,
+        Func<string, string?, string>? buildAliasSql = null)
     {
         var parameters = new DialogParameters<RenameDialog>
         {
@@ -1248,6 +1302,8 @@
             { x => x.SiblingNames, siblings.ToList() },
             { x => x.BuildSql, buildSql },
             { x => x.Warning, warning },
+            { x => x.OfferAlias, buildAliasSql is not null },
+            { x => x.BuildAliasSql, buildAliasSql },
         };
 
         IDialogReference dialog = await DialogService.ShowAsync<RenameDialog>($"Rename {kind}", parameters, DialogOptions);
@@ -1268,19 +1324,27 @@
         try
         {
             bool wasActive = IsActiveDatabase(db);
+
+            // An alias of another database reserves its name. An alias of this database is free: a
+            // rename back to it removes the alias.
+            IEnumerable<string> taken = _databases.Select(d => d.Name)
+                .Concat(_databases.Where(d => d != db).SelectMany(d => d.Aliases.Select(a => a.Alias)));
+
             string? newName = await RenameAsync(
                 "database",
                 db.Name,
-                _databases.Select(d => d.Name),
+                taken,
                 n => SqlBuilder.BuildRenameDatabase(db.Name, n),
-                "Clients that connect to this database by name must use the new name.");
+                "Clients that connect to this database by name must use the new name.",
+                (n, deadline) => SqlBuilder.BuildRenameDatabaseWithAlias(db.Name, n, deadline));
             if (newName is null)
                 return;
 
-            // The session still points at the old name, which no longer exists.
+            // The session moves to the new name. An edition belongs to the database, not to its name,
+            // so it stays.
             if (wasActive)
             {
-                await Session.ChangeDatabaseAsync(newName, notify: true);
+                await Session.ChangeDatabaseAsync(newName, notify: true, keepEdition: true);
                 await Prefs.SetDatabaseAsync(Session.Database);
             }
 
@@ -1292,11 +1356,84 @@
         }
     }
 
+    private static string AliasTitle(DbEntry db) =>
+        string.Join("\n", db.Aliases.Select(a =>
+            $"{a.Alias}: an old name of {db.Name}" + (a.Deadline is null ? ", with no deadline" : $", until {a.Deadline}")));
+
+    /// <summary>Removes an alias with <c>ALTER DATABASE … DROP ALIAS</c>, which needs a superuser.</summary>
+    private async Task DropAliasAsync(DbEntry db, DatabaseAliasInfo alias)
+    {
+        bool ok = await ConfirmAsync(
+            "Drop alias",
+            $"Drop alias '{alias.Alias}' of database '{db.Name}'? Clients that still send '{alias.Alias}' then get "
+            + "CADB0010, and another database can take the name.",
+            "Drop Alias");
+        if (!ok)
+            return;
+
+        try
+        {
+            QueryResultModel result = await Queries.ExecuteAsync(SqlBuilder.BuildDropDatabaseAlias(db.Name, alias.Alias));
+            if (!result.Success)
+            {
+                Snackbar.Add(result.ErrorMessage ?? "Drop alias failed.", Severity.Error);
+                return;
+            }
+
+            Snackbar.Add($"Alias '{alias.Alias}' of database '{db.Name}' dropped.", Severity.Success);
+
+            // A session on the alias would now reach no database.
+            if (string.Equals(Session.Database, alias.Alias, StringComparison.OrdinalIgnoreCase))
+            {
+                await Session.ChangeDatabaseAsync(db.Name, notify: true, keepEdition: true);
+                await Prefs.SetDatabaseAsync(Session.Database);
+            }
+
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    /// <summary>
+    /// Opens the Editions dialog of <paramref name="db"/>. SHOW EDITIONS answers for the session
+    /// database, so the database becomes the session database first.
+    /// </summary>
+    private async Task ShowEditionsAsync(DbEntry db)
+    {
+        try
+        {
+            await UseDatabaseAsync(db, notify: true);
+            var parameters = new DialogParameters<EditionsDialog> { { x => x.Database, db.Name } };
+
+            IDialogReference dialog = await DialogService.ShowAsync<EditionsDialog>("Schema editions", parameters,
+                new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Large, FullWidth = true });
+            DialogResult? result = await dialog.Result;
+            if (result is not { Canceled: false, Data: EditionsDialogResult outcome })
+                return;
+
+            if (outcome.Changed)
+            {
+                Completion.Invalidate();
+                await ReloadTablesKeepingStateAsync(db);
+            }
+
+            if (outcome.Script is not null)
+                await OnInsertSql.InvokeAsync(outcome.Script);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
     private async Task RenameTableAsync(DbEntry db, TableEntry table)
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             string? newName = await RenameAsync(
                 "table",
                 table.Name,
@@ -1316,7 +1453,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             string? newName = await RenameAsync(
                 "column",
                 column.Name,
@@ -1336,7 +1473,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             string? newName = await RenameAsync(
                 "index",
                 index.Name,
@@ -1355,7 +1492,7 @@
     {
         try
         {
-            await Session.ChangeDatabaseAsync(db.Name, notify: true);
+            await UseDatabaseAsync(db, notify: true);
             string? newName = await RenameAsync(
                 "sequence",
                 seq.Name,
@@ -1424,7 +1561,9 @@
             return;
         }
 
-        string current = Session.Database;
+        // The reload can visit other databases, which clears the edition. The session goes back to
+        // its database and its edition.
+        string current = Session.ConnectionDatabase;
 
         try
         {
@@ -1443,7 +1582,7 @@
                     db.Loaded = false;
             }
 
-            if (!string.Equals(Session.Database, current, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(Session.ConnectionDatabase, current, StringComparison.OrdinalIgnoreCase))
                 await Session.ChangeDatabaseAsync(current, notify: true);
         }
         catch (Exception ex)
@@ -1466,8 +1605,21 @@
             .Select(n => existing.TryGetValue(n, out DbEntry? entry) ? entry : new DbEntry { Name = n })
             .ToList();
 
+        await LoadAliasesAsync(next);
+
         _databases.Clear();
         _databases.AddRange(next);
+    }
+
+    /// <summary>
+    /// Gives each database its aliases from <c>SHOW DATABASE ALIASES</c>. A server older than aliases
+    /// gives none.
+    /// </summary>
+    private async Task LoadAliasesAsync(List<DbEntry> databases)
+    {
+        IReadOnlyList<DatabaseAliasInfo> aliases = await Schema.ListDatabaseAliasesAsync();
+        foreach (DbEntry db in databases)
+            db.Aliases = aliases.Where(a => string.Equals(a.Database, db.Name, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     private async Task ReloadTablesKeepingStateAsync(DbEntry db)
@@ -1501,6 +1653,12 @@
         public List<TableEntry> Tables { get; set; } = [];
         public List<SequenceSchemaInfo> Sequences { get; set; } = [];
         public List<FunctionSchemaInfo> Functions { get; set; } = [];
+
+        /// <summary>The old names that renames kept, from SHOW DATABASE ALIASES.</summary>
+        public List<DatabaseAliasInfo> Aliases { get; set; } = [];
+
+        /// <summary>The editions of the database, read with its tables, or null when they are unknown.</summary>
+        public EditionList? Editions { get; set; }
     }
 
     private sealed class TableEntry

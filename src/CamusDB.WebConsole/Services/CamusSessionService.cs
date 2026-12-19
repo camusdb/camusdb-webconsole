@@ -115,6 +115,11 @@ public sealed class CamusSessionService : IAsyncDisposable
         CamusDbOptions o = options.Value;
         Endpoint = o.Endpoint;
         Database = o.Database;
+        if (TrySplitDatabaseName(o.Database, out string configuredDatabase, out string? configuredEdition))
+        {
+            Database = configuredDatabase;
+            Edition = configuredEdition;
+        }
         Protocol = NormalizeProtocol(o.Protocol);
         TimeoutSeconds = ClampTimeout(o.TimeoutSeconds);
         MaxRows = ClampMaxRows(o.MaxRows);
@@ -139,7 +144,60 @@ public sealed class CamusSessionService : IAsyncDisposable
 
     public string Endpoint { get; private set; }
 
+    /// <summary>
+    /// The database of the session, by its name or by an alias. It never holds an edition: see
+    /// <see cref="Edition"/> and <see cref="ConnectionDatabase"/>.
+    /// </summary>
     public string Database { get; private set; }
+
+    /// <summary>
+    /// The schema edition that the session selects, or null for a request with no edition. During a
+    /// migration, a request with no edition finds each name in the previous edition first, then in the
+    /// new one. A switch to another database clears the edition, because an edition belongs to its
+    /// database.
+    /// </summary>
+    public string? Edition { get; private set; }
+
+    /// <summary>
+    /// The name that the driver sends: <c>database</c>, or <c>database@edition</c> when the session
+    /// selects an edition. Each statement, transaction and schema read of the session uses it.
+    /// </summary>
+    public string ConnectionDatabase => Edition is null ? Database : $"{Database}@{Edition}";
+
+    /// <summary>
+    /// Splits <c>database@edition</c> into its two parts. A text without <c>@</c> is a database name
+    /// with no edition. The server refuses a malformed selector such as <c>shop@</c> or
+    /// <c>shop@a@b</c> with <c>CADB0400</c>, so it is refused here too.
+    /// </summary>
+    public static bool TrySplitDatabaseName(string? text, out string database, out string? edition)
+    {
+        database = (text ?? "").Trim();
+        edition = null;
+
+        int at = database.IndexOf('@', StringComparison.Ordinal);
+        if (at < 0)
+            return database.Length > 0;
+
+        string name = database[..at].Trim();
+        string selected = database[(at + 1)..].Trim();
+        if (name.Length == 0 || !SqlBuilder.IsValidEditionName(selected))
+            return false;
+
+        database = name;
+        edition = selected;
+        return true;
+    }
+
+    /// <summary>The database and edition of <paramref name="text"/>, or an <see cref="ArgumentException"/>.</summary>
+    private static (string Database, string? Edition) SplitDatabaseName(string text, string parameter)
+    {
+        if (!TrySplitDatabaseName(text, out string database, out string? edition))
+            throw new ArgumentException(
+                $"'{text.Trim()}' is not a valid database name. Write database or database@edition. An edition name "
+                + "has ASCII letters, digits and _ only.", parameter);
+
+        return (database, edition);
+    }
 
     public string Protocol { get; private set; }
 
@@ -559,7 +617,11 @@ public sealed class CamusSessionService : IAsyncDisposable
         if (IsConnected || string.IsNullOrWhiteSpace(database) || database.Contains(';', StringComparison.Ordinal))
             return;
 
-        Database = database.Trim();
+        if (!TrySplitDatabaseName(database, out string name, out string? edition))
+            return;
+
+        Database = name;
+        Edition = edition;
     }
 
     /// <summary>
@@ -610,7 +672,19 @@ public sealed class CamusSessionService : IAsyncDisposable
         }
 
         if (!string.IsNullOrWhiteSpace(ticket.Database))
-            Database = ticket.Database.Trim();
+        {
+            // A ticket can name an edition, as a client does: shop@v2.
+            if (TrySplitDatabaseName(ticket.Database, out string ticketDatabase, out string? ticketEdition))
+            {
+                Database = ticketDatabase;
+                Edition = ticketEdition;
+            }
+            else
+            {
+                Database = ticket.Database.Trim();
+                Edition = null;
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(ticket.Protocol))
             Protocol = ticket.Protocol.Trim();
@@ -669,6 +743,10 @@ public sealed class CamusSessionService : IAsyncDisposable
 
             // Configured DB may not exist (ping still succeeds). Prefer a real database.
             await ResolveExistingDatabaseAsync(cancellationToken).ConfigureAwait(false);
+
+            // The ping opens no database, so it accepts an edition that does not exist.
+            if (Edition is not null)
+                await CheckEditionAsync(_connection, cancellationToken).ConfigureAwait(false);
 
             await ProbeAdminAccessAsync(cancellationToken).ConfigureAwait(false);
             await ProbeMonitorAccessAsync(cancellationToken).ConfigureAwait(false);
@@ -758,7 +836,7 @@ public sealed class CamusSessionService : IAsyncDisposable
     private string BuildConnectionString()
     {
         string connectionString =
-            $"Endpoint={Endpoint};Database={Database};Timeout={TimeoutSeconds};Protocol={Protocol}";
+            $"Endpoint={Endpoint};Database={ConnectionDatabase};Timeout={TimeoutSeconds};Protocol={Protocol}";
 
         if (!string.IsNullOrEmpty(_accessToken))
             connectionString += $";AccessToken={_accessToken}";
@@ -874,9 +952,54 @@ public sealed class CamusSessionService : IAsyncDisposable
         if (names.Any(n => string.Equals(n, Database, StringComparison.OrdinalIgnoreCase)))
             return;
 
+        // An alias that a rename kept is not in SHOW DATABASES, but it reaches the renamed database.
+        if (await IsDatabaseAliasAsync(_connection, Database, cancellationToken).ConfigureAwait(false))
+            return;
+
         string fallback = names[0];
+        Edition = null;
         _connection.ChangeDatabase(fallback);
         Database = fallback;
+    }
+
+    /// <summary>
+    /// True when <paramref name="name"/> is an alias in <c>SHOW DATABASE ALIASES</c>. A server older
+    /// than aliases refuses the statement, and then the name is not an alias.
+    /// </summary>
+    private static async Task<bool> IsDatabaseAliasAsync(CamusConnection connection, string name, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using CamusCommand command = connection.CreateCamusCommand("SHOW DATABASE ALIASES");
+            await using CamusDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (reader.FieldCount > 0
+                    && string.Equals(Convert.ToString(reader.GetValue(0)), name, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        catch (CamusException)
+        {
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Runs <c>SELECT 1</c> in the session database and edition. The server answers <c>CADB0853</c> for
+    /// an edition that does not exist or that a completion or a rollback removed, and <c>CADB0858</c>
+    /// for a previous edition that the deadline closed. The ping opens no database, so it does not see
+    /// these errors.
+    /// </summary>
+    private static async Task CheckEditionAsync(CamusConnection connection, CancellationToken cancellationToken)
+    {
+        await using CamusCommand check = connection.CreateCamusCommand("SELECT 1");
+        await using CamusDataReader reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+        }
     }
 
     /// <summary>
@@ -1048,6 +1171,10 @@ public sealed class CamusSessionService : IAsyncDisposable
         if (newDatabase.Contains(';', StringComparison.Ordinal))
             throw new ArgumentException("A database name cannot contain ';'.", nameof(database));
 
+        (string newDatabaseName, string? newEdition) = newDatabase.Length == 0
+            ? ("", null)
+            : SplitDatabaseName(newDatabase, nameof(database));
+
         // The backup endpoint is a second URL the server opens on the visitor's behalf, so it gets the
         // same shape check and the same deployment lock as the main endpoint.
         string newBackupEndpoint = (backupEndpoint ?? "").Trim();
@@ -1082,7 +1209,8 @@ public sealed class CamusSessionService : IAsyncDisposable
 
         BackupEndpoint = newBackupEndpoint;
         Endpoint = newEndpoint;
-        Database = newDatabase;
+        Database = newDatabaseName;
+        Edition = newEdition;
         Protocol = newProtocol;
         TimeoutSeconds = ClampTimeout(timeoutSeconds);
         MaxRows = ClampMaxRows(maxRows);
@@ -1152,42 +1280,118 @@ public sealed class CamusSessionService : IAsyncDisposable
         }
     }
 
+    /// <param name="databaseName">
+    /// A database name, or <c>database@edition</c>. A plain name of another database clears the edition,
+    /// and a plain name of the session database keeps it.
+    /// </param>
     /// <param name="notify">
     /// When false, updates the active database without raising <see cref="Changed"/>
     /// (used while loading schema so the tree is not rebuilt mid-expand).
     /// </param>
+    /// <param name="keepEdition">
+    /// True when <paramref name="databaseName"/> is the session database under another name, such as
+    /// the current name of a database that the session reached by an alias. The edition then stays.
+    /// </param>
     public async Task ChangeDatabaseAsync(
         string databaseName,
         bool notify = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool keepEdition = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         string trimmed = databaseName.Trim();
         if (trimmed.Contains(';', StringComparison.Ordinal))
             throw new ArgumentException("A database name cannot contain ';'.", nameof(databaseName));
 
+        (string name, string? edition) = SplitDatabaseName(trimmed, nameof(databaseName));
+        bool sameDatabase = string.Equals(Database, name, StringComparison.OrdinalIgnoreCase);
+
+        // An edition belongs to its database, so a plain name of another database selects no edition.
+        if (edition is null && (sameDatabase || keepEdition))
+            edition = Edition;
+
         if (!IsConnected)
         {
-            Database = trimmed;
+            Database = name;
+            Edition = edition;
             await ConnectAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        if (string.Equals(Database, trimmed, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(Database, name, StringComparison.Ordinal)
+            && string.Equals(Edition, edition, StringComparison.OrdinalIgnoreCase))
             return;
 
         // The transaction reads its database from the connection at each statement and at its commit.
         // After a switch, its statements and its commit would go to the other database.
         if (_transaction is not null)
+        {
+            if (sameDatabase && string.Equals(Edition, edition, StringComparison.OrdinalIgnoreCase))
+                return;
+
             throw new InvalidOperationException(
                 $"A transaction is open in database '{TransactionDatabase}'. Commit it or roll it back before you switch to database '{trimmed}'.");
+        }
 
+        await SwitchDatabaseAsync(name, edition, notify, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Selects a schema edition of the session database, or no edition when <paramref name="edition"/>
+    /// is null. The statements of the session then name <c>database@edition</c>. The server checks the
+    /// edition, and the session keeps its edition when the check fails.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The session is not connected, or a transaction is open.</exception>
+    public async Task ChangeEditionAsync(string? edition, CancellationToken cancellationToken = default)
+    {
+        string? target = string.IsNullOrWhiteSpace(edition) ? null : edition.Trim();
+        if (target is not null && !SqlBuilder.IsValidEditionName(target))
+            throw new ArgumentException("An edition name has ASCII letters, digits and _ only.", nameof(edition));
+
+        if (string.Equals(Edition, target, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (!IsConnected)
+            throw new InvalidOperationException("Connect first, then select an edition.");
+
+        // A transaction belongs to the edition of its first statement.
+        if (_transaction is not null)
+            throw new InvalidOperationException(
+                $"A transaction is open in database '{TransactionDatabase}'. Commit it or roll it back before you select another edition.");
+
+        await SwitchDatabaseAsync(Database, target, notify: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Points the connection at <paramref name="database"/> and <paramref name="edition"/>, and checks
+    /// that the server answers for them. When the check fails, the session goes back to the database and
+    /// edition that it had, so a bad edition does not leave it on a name that each statement refuses.
+    /// </summary>
+    private async Task SwitchDatabaseAsync(string database, string? edition, bool notify, CancellationToken cancellationToken)
+    {
+        string previousDatabase = Database;
+        string? previousEdition = Edition;
         CamusConnection connection = GetConnection();
-        connection.ChangeDatabase(trimmed);
-        Database = trimmed;
 
-        await using CamusCommand ping = connection.CreatePingCommand();
-        await ping.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        Database = database;
+        Edition = edition;
+        connection.ChangeDatabase(ConnectionDatabase);
+
+        try
+        {
+            await using (CamusCommand ping = connection.CreatePingCommand())
+                await ping.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            if (Edition is not null)
+                await CheckEditionAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+        catch (CamusException) when (Edition is not null)
+        {
+            Database = previousDatabase;
+            Edition = previousEdition;
+            connection.ChangeDatabase(ConnectionDatabase);
+            throw;
+        }
 
         if (notify)
             NotifyChanged();

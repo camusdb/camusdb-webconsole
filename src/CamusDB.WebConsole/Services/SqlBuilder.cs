@@ -42,13 +42,15 @@ public static class SqlBuilder
     {
         "ADD", "ALTER", "ANALYZE", "ANCESTORS", "AND", "ARRAY", "AS", "ASC", "BEGIN", "BETWEEN",
         "BLOB", "BOOL", "BOOLEAN", "BRANCH", "BRANCHES", "BY", "BYTES", "CASE", "CAST", "CHAR",
-        "CHECK", "COLUMN", "COLUMNS", "COMMENT", "COMMIT", "CONSTRAINT", "CREATE", "CROSS", "DATABASE",
+        "CHECK", "COLUMN", "COLUMNS", "COMMENT", "COMMIT", "CONSTRAINT", "CREATE", "CROSS",
+        // The clock words of the SQL standard. A bare one is a call of the clock, not a column name.
+        "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "DATABASE",
         "DATABASES", "DATE", "DATETIME", "DECIMAL", "DEFAULT", "DEFERRABLE", "DELETE", "DESC", "DESCRIBE",
         "DISTINCT", "DOUBLE", "DROP", "ELSE", "END", "ESCAPE", "EVICT", "EXCEPT", "EXISTS", "EXPLAIN", "FALSE",
         "FLOAT", "FLOAT32", "FLOAT64", "FOR", "FORCE", "FOREIGN", "FROM", "GRANT", "GRANTS", "GROUP",
         "GUID", "HAVING", "IDENTIFIED", "IF", "ILIKE", "IN", "INCLUDE", "INDEX", "INDEXES", "INITIALLY",
         "INNER", "INSERT", "INT", "INT64", "INTEGER", "INTERSECT", "INTO", "IS", "JOIN", "KEY", "LEFT", "LIKE",
-        "LIMIT", "MATERIALIZED", "NOT", "NULL", "NUMERIC", "OBJECT_ID", "OFFSET", "OID", "ON", "OR",
+        "LIMIT", "LOCALTIME", "LOCALTIMESTAMP", "MATERIALIZED", "NOT", "NULL", "NUMERIC", "OBJECT_ID", "OFFSET", "OID", "ON", "OR",
         "ORDER", "ORPHAN", "OUTER", "OVER", "PRIMARY", "PRIVILEGES", "REAL", "REFERENCES", "REFRESH", "RELINK",
         "RENAME", "RESET", "RETURNING", "REVOKE", "RIGHT", "ROLLBACK",
         "SELECT", "SEQUENCE", "SEQUENCES", "SET", "SHOW", "SMALLINT", "START", "STRING", "TABLE",
@@ -72,6 +74,7 @@ public static class SqlBuilder
             ["gen_uuid_v7"] = "UUID",
             ["current_date"] = "DATE",
             ["current_timestamp"] = "DATETIME",
+            ["localtimestamp"] = "DATETIME",
             ["now"] = "DATETIME",
             ["random"] = "FLOAT64",
         };
@@ -203,6 +206,64 @@ public static class SqlBuilder
 
     public static string BuildRenameDatabase(string database, string newName) =>
         $"RENAME DATABASE {QuoteIdent(database)} TO {QuoteIdent(newName)}";
+
+    /// <summary>
+    /// <c>RENAME DATABASE … WITH (ALIAS = true[, DEADLINE = '…'])</c>: the rename keeps the old name as
+    /// an alias, so clients that still send it reach the renamed database. With a deadline, the server
+    /// removes the alias when the deadline passes.
+    /// </summary>
+    public static string BuildRenameDatabaseWithAlias(string database, string newName, string? deadline) =>
+        BuildRenameDatabase(database, newName)
+        + (string.IsNullOrWhiteSpace(deadline)
+            ? " WITH (ALIAS = true)"
+            : $" WITH (ALIAS = true, DEADLINE = {QuoteString(deadline.Trim())})");
+
+    /// <summary><c>ALTER DATABASE … DROP ALIAS …</c>, which only a superuser can run.</summary>
+    public static string BuildDropDatabaseAlias(string database, string alias) =>
+        $"ALTER DATABASE {QuoteIdent(database)} DROP ALIAS {QuoteIdent(alias)}";
+
+    /// <summary>
+    /// True for a valid edition name. The server gives an edition name the rules of an identifier:
+    /// ASCII letters, digits and <c>_</c>, compared without case.
+    /// </summary>
+    public static bool IsValidEditionName(string? name) =>
+        !string.IsNullOrEmpty(name) && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+
+    /// <summary><c>ALTER DATABASE … COMPLETE EDITION '…' [FORCE]</c>. It cannot be undone.</summary>
+    public static string BuildCompleteEdition(string database, string edition, bool force) =>
+        $"ALTER DATABASE {QuoteIdent(database)} COMPLETE EDITION {QuoteString(edition)}" + (force ? " FORCE" : "");
+
+    /// <summary><c>ALTER DATABASE … ROLLBACK EDITION '…'</c>.</summary>
+    public static string BuildRollbackEdition(string database, string edition) =>
+        $"ALTER DATABASE {QuoteIdent(database)} ROLLBACK EDITION {QuoteString(edition)}";
+
+    /// <summary>
+    /// <c>ALTER DATABASE … ALTER EDITION '…' SET (DEADLINE = '…')</c>. A null or empty deadline gives
+    /// <c>'none'</c>, which removes it.
+    /// </summary>
+    public static string BuildSetEditionDeadline(string database, string edition, string? deadline) =>
+        $"ALTER DATABASE {QuoteIdent(database)} ALTER EDITION {QuoteString(edition)} "
+        + $"SET (DEADLINE = {QuoteString(string.IsNullOrWhiteSpace(deadline) ? "none" : deadline.Trim())})";
+
+    /// <summary>
+    /// The script of a new edition block, to edit in a tab. <c>BEGIN EDITION</c> must be the first
+    /// schema statement of an explicit transaction, and <c>COMMIT</c> publishes the edition.
+    /// </summary>
+    public static string BuildEditionBlockTemplate(string edition, string? deadline)
+    {
+        string with = string.IsNullOrWhiteSpace(deadline) ? "" : $" WITH (DEADLINE = {QuoteString(deadline.Trim())})";
+        return
+            "BEGIN;\n" +
+            $"BEGIN EDITION {QuoteString(edition)}{with};\n" +
+            "\n" +
+            "-- The schema statements of the migration. Put the statements that add a column to a table\n" +
+            "-- before the other changes of that table. The block refuses row writes. For example:\n" +
+            "-- ALTER TABLE orders ADD COLUMN region STRING NOT NULL USING ('unknown');\n" +
+            "-- ALTER TABLE orders RENAME COLUMN note TO remark;\n" +
+            "-- ALTER TABLE orders RENAME TO customer_orders;\n" +
+            "\n" +
+            "COMMIT;";
+    }
 
     public static string BuildRenameTable(string table, string newName) =>
         $"ALTER TABLE {QuoteIdent(table)} RENAME TO {QuoteIdent(newName)}";
@@ -873,6 +934,13 @@ public static class SqlBuilder
             return true;
 
         string trimmed = text.Trim();
+
+        // The SQL standard writes the clock words without parentheses, as dumps do (DEFAULT
+        // CURRENT_TIMESTAMP). The server reads each bare word as a call of its function.
+        if (trimmed.Equals("CURRENT_DATE", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("CURRENT_TIMESTAMP", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("LOCALTIMESTAMP", StringComparison.OrdinalIgnoreCase))
+            trimmed += "()";
 
         // nextval('seq') is the one DEFAULT call that takes an argument. A sequence issues int64
         // values, and the engine refuses it on any other column type

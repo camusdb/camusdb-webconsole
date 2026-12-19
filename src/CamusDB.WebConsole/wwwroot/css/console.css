@@ -2825,7 +2825,8 @@ select.cell-editor option {
 }
 
 .activity-state-finalizing,
-.activity-state-killing {
+.activity-state-killing,
+.activity-state-no-client {
     color: var(--camus-danger);
 }
 
@@ -2833,4 +2834,81 @@ select.cell-editor option {
     display: block;
     color: var(--camus-muted);
     font-size: 0.7rem;
+}
+
+/* Database aliases and schema editions in the tree. A database with aliases: the names are in the tooltip, so the database name keeps its room. */
+.schema-db-alias {
+    display: inline-flex;
+    margin-left: 4px;
+    color: var(--camus-muted);
+    flex-shrink: 0;
+}
+
+.schema-db-alias .mud-icon-root {
+    font-size: 0.95rem;
+}
+
+/* A live migration of the database: the old and the new edition are both in use. */
+.schema-db-badge.schema-db-badge-migration {
+    color: var(--camus-warn);
+    background: color-mix(in srgb, var(--camus-warn) 15%, transparent);
+    text-transform: none;
+}
+
+.edition-chip {
+    margin-left: 4px;
+}
+
+/* The Editions dialog. */
+.editions-table-wrap {
+    overflow-x: auto;
+}
+
+.editions-table td {
+    vertical-align: top;
+}
+
+.editions-table td .col-type {
+    display: block;
+    color: var(--camus-muted);
+    font-size: 0.7rem;
+}
+
+.edition-name {
+    font-family: var(--camus-mono);
+    font-weight: 600;
+}
+
+.edition-state-Active,
+.edition-state-Current {
+    color: var(--camus-green);
+}
+
+.edition-state-Completing,
+.edition-state-RollingBack {
+    color: var(--camus-warn);
+}
+
+.edition-state-RolledBack,
+.edition-state-Retired {
+    color: var(--camus-muted);
+}
+
+.edition-error {
+    display: block;
+    max-width: 28rem;
+    color: var(--camus-danger);
+    font-size: 0.75rem;
+    white-space: normal;
+}
+
+.editions-table {
+    width: 100%;
+}
+
+.editions-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    min-width: 9rem;
 }

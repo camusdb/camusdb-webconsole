@@ -1,0 +1,588 @@
+@using System.Globalization
+@inject CamusSessionService Session
+@inject SchemaExplorerService Schema
+@inject QueryExecutionService Queries
+@inject SchemaChangeNotifier SchemaChanges
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+@* The schema editions of one database. The caller makes the database the session database first,
+   because SHOW EDITIONS and SHOW EDITION answer for the session database. The rules are in the
+   server's docs/schema-editions.md. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Schema editions — @Database</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3" Class="mt-2">
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                An edition is a named version of the schema. During a migration, the old version of an
+                application uses <code>@Database</code> or <code>@(Database)@@@(_list?.Migration?.Parent ?? "base")</code>,
+                and the new version uses <code>@(Database)@@@(_list?.Migration?.Name ?? "v2")</code>.
+            </MudText>
+
+            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                <MudText Typo="Typo.body2">
+                    This console uses <code>@Session.ConnectionDatabase</code>@(Session.Edition is null ? " (no edition)" : null).
+                </MudText>
+                <MudSpacer />
+                @if (Session.Edition is not null)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy" OnClick="() => UseAsync(null)">
+                        Use no edition
+                    </MudButton>
+                }
+                <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" Disabled="_busy"
+                               OnClick="LoadAsync" aria-label="Read the editions again" />
+            </MudStack>
+
+            @if (_loading)
+            {
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <MudText Typo="Typo.body2">Reading SHOW EDITIONS…</MudText>
+                </MudStack>
+            }
+            else if (_list is not null)
+            {
+                @if (_list.PreviousClosed)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">
+                        The deadline closed the previous edition. Its requests and the requests with no edition get
+                        <code>CADB0858</code>. Set a new deadline to open it again, or complete the edition.
+                    </MudAlert>
+                }
+
+                @if (_list.Editions.Any(e => e.UnansweredNodes > 0))
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">
+                        @_list.Editions.Max(e => e.UnansweredNodes) node(s) did not send their counts, so the request
+                        counts can be low.
+                    </MudAlert>
+                }
+
+                <div class="editions-table-wrap">
+                    <table class="results-table editions-table">
+                        <thead>
+                            <tr>
+                                <th>edition<span class="col-type">parent</span></th>
+                                <th>state<span class="col-type">changed (UTC)</span></th>
+                                <th>created<span class="col-type">UTC</span></th>
+                                <th>deadline<span class="col-type">UTC</span></th>
+                                <th>requests<span class="col-type">last</span></th>
+                                <th>no edition<span class="col-type">last</span></th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (EditionInfo edition in _list.Editions)
+                            {
+                                <tr>
+                                    <td>
+                                        <span class="edition-name">@edition.Name</span>
+                                        @if (edition.IsDefault)
+                                        {
+                                            <span class="activity-badge" title="A request with no edition gets this edition.">default</span>
+                                        }
+                                        @if (IsSessionEdition(edition))
+                                        {
+                                            <span class="activity-badge">this console</span>
+                                        }
+                                        <span class="col-type">@(edition.Parent ?? "—")</span>
+                                    </td>
+                                    <td>
+                                        <span class="edition-state edition-state-@edition.State">@edition.State</span>
+                                        <span class="col-type">@FormatTime(edition.StateChangedAt)</span>
+                                        @if (edition.LastError is not null)
+                                        {
+                                            <span class="edition-error" title="@edition.LastError">@edition.LastError</span>
+                                        }
+                                    </td>
+                                    <td>@FormatTime(edition.Number == 0 ? null : edition.CreatedAt)</td>
+                                    <td class="@(edition.Deadline is null ? "cell-null" : null)">
+                                        @(edition.Deadline is null ? "none" : FormatTime(edition.Deadline))
+                                        @if (edition.PreviousRefusedAt is not null)
+                                        {
+                                            <span class="col-type">closed the previous edition at @FormatTime(edition.PreviousRefusedAt)</span>
+                                        }
+                                    </td>
+                                    <td class="cell-number">
+                                        @edition.Requests.ToString("N0", CultureInfo.InvariantCulture)
+                                        <span class="col-type">@FormatTime(edition.LastRequestAt)</span>
+                                    </td>
+                                    <td class="cell-number">
+                                        @(edition.IsMigration ? edition.UnnamedRequests.ToString("N0", CultureInfo.InvariantCulture) : "—")
+                                        <span class="col-type">@(edition.IsMigration ? FormatTime(edition.LastUnnamedRequestAt) : null)</span>
+                                    </td>
+                                    <td>
+                                        <div class="editions-actions">
+                                        @if (CanUse(edition) && !IsSessionEdition(edition))
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                                       OnClick="() => UseAsync(edition.Name)">Use</MudButton>
+                                        }
+                                        @if (edition.IsMigration)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy"
+                                                       OnClick="() => ToggleChangesAsync(edition)">
+                                                @(_changesFor == edition.Name ? "Hide changes" : "Changes")
+                                            </MudButton>
+                                        }
+                                        @if (edition.State == EditionStates.Active)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy"
+                                                       OnClick="() => StartDeadline(edition)">Deadline</MudButton>
+                                        }
+                                        @if (edition.State is EditionStates.Active or EditionStates.Completing)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Success" Disabled="_busy"
+                                                       OnClick="() => CompleteAsync(edition, force: false)">
+                                                @(edition.State == EditionStates.Completing ? "Complete again" : "Complete")
+                                            </MudButton>
+                                        }
+                                        @if (edition.State is EditionStates.Active or EditionStates.RollingBack)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_busy"
+                                                       OnClick="() => RollbackAsync(edition)">
+                                                @(edition.State == EditionStates.RollingBack ? "Roll back again" : "Roll back")
+                                            </MudButton>
+                                        }
+                                    </div>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (_deadlineFor is not null)
+                {
+                    <MudPaper Outlined="true" Class="pa-3">
+                        <MudStack Spacing="2">
+                            <MudText Typo="Typo.subtitle2">Deadline of edition '@_deadlineFor'</MudText>
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                                At the deadline, the server refuses the requests of the previous edition and the requests
+                                with no edition. The new deadline counts from now, and a new deadline opens a closed previous
+                                edition again.
+                            </MudText>
+                            <MudTextField @bind-Value="_deadlineText"
+                                          Label="Duration"
+                                          Placeholder="6 hours"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Immediate="true"
+                                          Disabled="_busy"
+                                          HelperText="Use the units of INTERVAL, such as '90 minutes', '2 hours' or '1 day'. Months and years are refused." />
+                            <MudStack Row="true" Spacing="2">
+                                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                           Disabled="@(_busy || string.IsNullOrWhiteSpace(_deadlineText))"
+                                           OnClick="() => SetDeadlineAsync(_deadlineText)">Set deadline</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy"
+                                           OnClick="() => SetDeadlineAsync(null)">Remove deadline</MudButton>
+                                <MudButton Size="Size.Small" Disabled="_busy" OnClick="() => _deadlineFor = null">Cancel</MudButton>
+                            </MudStack>
+                        </MudStack>
+                    </MudPaper>
+                }
+
+                @if (_changesFor is not null)
+                {
+                    <MudText Typo="Typo.subtitle2">Changes of edition '@_changesFor'</MudText>
+                    @if (_changes.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Class="mud-text-secondary">The edition has no live migration.</MudText>
+                    }
+                    else
+                    {
+                        <div class="editions-table-wrap">
+                            <table class="results-table editions-table">
+                                <thead>
+                                    <tr>
+                                        <th>change</th>
+                                        <th>object</th>
+                                        <th>name<span class="col-type">previous name</span></th>
+                                        <th>detail</th>
+                                        <th>on rollback</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (EditionChange change in _changes)
+                                    {
+                                        <tr>
+                                            <td>@change.Kind.Replace('_', ' ')</td>
+                                            <td>@change.Object</td>
+                                            <td>
+                                                @change.Name
+                                                @if (change.PreviousName is not null && change.PreviousName != change.Name)
+                                                {
+                                                    <span class="col-type">@change.PreviousName</span>
+                                                }
+                                            </td>
+                                            <td><span class="stmt-sql" title="@change.Detail">@change.Detail</span></td>
+                                            <td>@change.OnRollback</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                }
+
+                @if (_forceFor is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">
+                        A client used the previous edition, or no edition, a short time ago, or a node did not answer. Wait
+                        until the old version of the application stops, or complete with FORCE to skip the check.
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Class="ml-2" Disabled="_busy"
+                                   OnClick="() => CompleteForcedAsync()">Complete with FORCE</MudButton>
+                    </MudAlert>
+                }
+
+                @if (!string.IsNullOrEmpty(_warning))
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true">@_warning</MudAlert>
+                }
+
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudStack Spacing="2">
+                        <MudText Typo="Typo.subtitle2">New edition</MudText>
+                        @if (_list.Migration is { } live)
+                        {
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                                The migration to '@live.Name' is live. A database has one migration at a time: complete it or roll
+                                it back first.
+                            </MudText>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                                The console puts an edition block into the active tab. Add the schema statements of the migration,
+                                then run the script. COMMIT publishes the edition. An edition name is never used again, also after
+                                a rollback.
+                            </MudText>
+                            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Start">
+                                <MudTextField @bind-Value="_newName"
+                                              Label="Name"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              Immediate="true"
+                                              Error="@(NewNameProblem is not null && _newName.Length > 0)"
+                                              ErrorText="@NewNameProblem"
+                                              spellcheck="false" />
+                                <MudTextField @bind-Value="_newDeadline"
+                                              Label="Deadline (optional)"
+                                              Placeholder="1 day"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              Immediate="true" />
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-1"
+                                           Disabled="@(NewNameProblem is not null)"
+                                           OnClick="OpenBlock">Open in editor</MudButton>
+                            </MudStack>
+                        }
+                    </MudStack>
+                </MudPaper>
+            }
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close" Disabled="_busy">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    /// <summary>The database whose editions the dialog shows. It is the session database.</summary>
+    [Parameter]
+    public string Database { get; set; } = "";
+
+    private EditionList? _list;
+    private List<EditionChange> _changes = [];
+    private string? _changesFor;
+    private string? _deadlineFor;
+    private string _deadlineText = "";
+    private string? _forceFor;
+    private string _newName = "";
+    private string _newDeadline = "";
+    private string? _warning;
+    private string? _error;
+    private bool _loading;
+    private bool _busy;
+    private bool _changed;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private Task LoadAsync() => LoadAsync(keepError: false);
+
+    /// <param name="keepError">True after a statement, so that its error stays on the dialog.</param>
+    private async Task LoadAsync(bool keepError)
+    {
+        _loading = true;
+        if (!keepError)
+            _error = null;
+        try
+        {
+            _list = await Schema.ListEditionsAsync();
+            if (_changesFor is { } name)
+                _changes = _list.Editions.Any(e => e.Name == name && e.IsMigration)
+                    ? (await Schema.ListEditionChangesAsync(name)).ToList()
+                    : [];
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private bool IsSessionEdition(EditionInfo edition) =>
+        string.Equals(Session.Database, Database, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(Session.Edition, edition.Name, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A request can name the edition. The deadline closes the previous edition: the <c>Current</c>
+    /// edition while the new one is <c>Active</c>.
+    /// </summary>
+    private bool CanUse(EditionInfo edition) =>
+        edition.IsSelectable && !(_list is { PreviousClosed: true } && edition.State == EditionStates.Current);
+
+    private string? NewNameProblem
+    {
+        get
+        {
+            string name = _newName.Trim();
+            if (name.Length == 0)
+                return "Enter a name.";
+            if (!SqlBuilder.IsValidEditionName(name))
+                return "Use ASCII letters, digits and _ only.";
+            if (_list is not null && _list.Editions.Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)))
+                return "The database has or had an edition with this name.";
+            return null;
+        }
+    }
+
+    private async Task UseAsync(string? edition)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            await Session.ChangeEditionAsync(edition);
+            Snackbar.Add(edition is null
+                ? $"This console now uses {Session.ConnectionDatabase} with no edition."
+                : $"This console now uses {Session.ConnectionDatabase}.", Severity.Success);
+            _changed = true;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ToggleChangesAsync(EditionInfo edition)
+    {
+        if (_changesFor == edition.Name)
+        {
+            _changesFor = null;
+            _changes = [];
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            _changes = (await Schema.ListEditionChangesAsync(edition.Name)).ToList();
+            _changesFor = edition.Name;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void StartDeadline(EditionInfo edition)
+    {
+        _deadlineFor = edition.Name;
+        _deadlineText = "";
+    }
+
+    private async Task SetDeadlineAsync(string? deadline)
+    {
+        if (_deadlineFor is not { } edition)
+            return;
+
+        if (await RunAsync(SqlBuilder.BuildSetEditionDeadline(Database, edition, deadline)))
+        {
+            Snackbar.Add(deadline is null
+                ? $"Edition '{edition}' has no deadline now."
+                : $"Edition '{edition}' closes the previous edition in {deadline.Trim()}.", Severity.Success);
+            _deadlineFor = null;
+        }
+    }
+
+    private async Task CompleteAsync(EditionInfo edition, bool force)
+    {
+        bool ok = await ConfirmAsync(
+            "Complete edition",
+            $"Complete edition '{edition.Name}' of database '{Database}'? The previous edition '{edition.Parent}' "
+            + "stops, and the database drops what only it used: dropped tables and columns, old names and "
+            + "replaced indexes. This cannot be undone.",
+            "Complete");
+        if (!ok)
+            return;
+
+        _forceFor = null;
+        string? retired = edition.Parent;
+        if (await RunAsync(SqlBuilder.BuildCompleteEdition(Database, edition.Name, force), forceFor: force ? null : edition.Name))
+        {
+            Snackbar.Add($"Edition '{edition.Name}' is the current edition of '{Database}'.", Severity.Success);
+            await LeaveRemovedEditionAsync(retired);
+        }
+    }
+
+    private async Task CompleteForcedAsync()
+    {
+        if (_list?.Editions.FirstOrDefault(e => e.Name == _forceFor) is { } edition)
+            await CompleteAsync(edition, force: true);
+    }
+
+    private async Task RollbackAsync(EditionInfo edition)
+    {
+        bool ok = await ConfirmAsync(
+            "Roll back edition",
+            $"Roll back edition '{edition.Name}' of database '{Database}'? The database drops what only the new edition "
+            + "had: the tables that the block created, with their rows, and the columns that it added, with their "
+            + "values. The previous names come back.",
+            "Roll back");
+        if (!ok)
+            return;
+
+        _forceFor = null;
+        if (await RunAsync(SqlBuilder.BuildRollbackEdition(Database, edition.Name)))
+        {
+            Snackbar.Add($"Edition '{edition.Name}' is rolled back.", Severity.Success);
+            await LeaveRemovedEditionAsync(edition.Name);
+        }
+    }
+
+    /// <summary>
+    /// After a completion or a rollback, the server refuses the edition that it removed with
+    /// <c>CADB0853</c>. A session on that edition goes to no edition.
+    /// </summary>
+    private async Task LeaveRemovedEditionAsync(string? removed)
+    {
+        if (removed is null
+            || !string.Equals(Session.Database, Database, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(Session.Edition, removed, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        try
+        {
+            await Session.ChangeEditionAsync(null);
+            Snackbar.Add($"Edition '{removed}' is gone, so this console now uses {Session.ConnectionDatabase} with no edition.",
+                Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// Runs an edition statement, then reads the editions again. A statement that changed the schema
+    /// makes the schema tree load the database again.
+    /// </summary>
+    /// <param name="forceFor">The edition to offer FORCE for when a completion fails with <c>CADB0859</c>.</param>
+    private async Task<bool> RunAsync(string sql, string? forceFor = null)
+    {
+        _busy = true;
+        _error = null;
+        _warning = null;
+        try
+        {
+            QueryResultModel result = await Queries.ExecuteAsync(sql);
+            if (!result.Success)
+            {
+                _error = result.ErrorMessage ?? "The statement failed.";
+                if (forceFor is not null && result.ErrorCode == "CADB0859")
+                    _forceFor = forceFor;
+                return false;
+            }
+
+            // A rollback names each object that it dropped in a warning.
+            _warning = result.Warning;
+            _changed = true;
+            SchemaChanges.Notify(new SchemaChange { Databases = [Database] });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            _busy = false;
+            await LoadAsync(keepError: true);
+        }
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string message, string confirmText)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.Message, message },
+            { x => x.ConfirmText, confirmText },
+            { x => x.ConfirmColor, Color.Error },
+        };
+
+        IDialogReference dialog = await DialogService.ShowAsync<ConfirmDialog>(title, parameters,
+            new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Small, FullWidth = true });
+        DialogResult? result = await dialog.Result;
+        return result is { Canceled: false };
+    }
+
+    private void OpenBlock()
+    {
+        if (NewNameProblem is not null)
+            return;
+
+        MudDialog.Close(DialogResult.Ok(new EditionsDialogResult
+        {
+            Changed = _changed,
+            Script = SqlBuilder.BuildEditionBlockTemplate(_newName.Trim(), _newDeadline),
+        }));
+    }
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(new EditionsDialogResult { Changed = _changed }));
+
+    /// <summary>A server time such as <c>2026-12-26T04:01:29.717Z</c> as <c>2026-12-26 04:01</c>, in UTC.</summary>
+    private static string? FormatTime(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return null;
+
+        return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset time)
+            ? time.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : value;
+    }
+}

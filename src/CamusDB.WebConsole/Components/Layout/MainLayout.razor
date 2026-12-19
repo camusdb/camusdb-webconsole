@@ -28,6 +28,15 @@
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="db-chip" Color="Color.Default">
                 @Session.Database
             </MudChip>
+            @if (Session.Edition is not null)
+            {
+                <MudTooltip Text="@($"The statements of this console use the schema edition '{Session.Edition}' ({Session.ConnectionDatabase}).")">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="db-chip edition-chip" Color="Color.Info"
+                             Icon="@Icons.Material.Filled.AccountTree">
+                        @Session.Edition
+                    </MudChip>
+                </MudTooltip>
+            }
         }
         <MudSpacer />
         @if (Session.IsAuthenticated)

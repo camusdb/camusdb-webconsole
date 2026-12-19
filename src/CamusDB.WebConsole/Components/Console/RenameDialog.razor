@@ -17,13 +17,37 @@
                           OnKeyDown="OnKeyDownAsync"
                           spellcheck="false" />
 
-            @if (!string.IsNullOrEmpty(Warning))
+            @if (OfferAlias)
+            {
+                <MudCheckBox T="bool" @bind-Value="_keepAlias" Disabled="_busy" Color="Color.Primary"
+                             Label="@($"Keep '{CurrentName}' as an alias")" />
+                @if (_keepAlias)
+                {
+                    <MudTextField @bind-Value="_aliasDeadline"
+                                  Label="Alias deadline (optional)"
+                                  Placeholder="7 days"
+                                  Variant="Variant.Outlined"
+                                  Margin="Margin.Dense"
+                                  Immediate="true"
+                                  Disabled="_busy"
+                                  HelperText="The server removes the alias when the deadline passes. Use the units of INTERVAL, such as '2 hours' or '7 days'. Empty: the alias stays until DROP ALIAS." />
+                }
+            }
+
+            @if (!string.IsNullOrEmpty(Warning) && !(OfferAlias && _keepAlias))
             {
                 <MudAlert Severity="Severity.Warning" Dense="true">@Warning</MudAlert>
             }
+            else if (OfferAlias && _keepAlias)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true">
+                    Clients that send '@CurrentName' reach the renamed database until the alias is removed. A database has at
+                    most 8 aliases.
+                </MudAlert>
+            }
 
             <MudField Label="SQL preview" Variant="Variant.Outlined">
-                <pre class="sql-preview">@(Problem is null ? BuildSql(_name.Trim()) + ";" : "-- enter a new name --")</pre>
+                <pre class="sql-preview">@(Problem is null ? StatementFor(_name.Trim()) + ";" : "-- enter a new name --")</pre>
             </MudField>
 
             @if (!string.IsNullOrEmpty(_error))
@@ -65,6 +89,25 @@
     /// <summary>A note about what the rename does not change, shown above the preview.</summary>
     [Parameter]
     public string? Warning { get; set; }
+
+    /// <summary>
+    /// For a database: offers to keep the old name as an alias, with an optional deadline. The
+    /// dialog then runs <see cref="BuildAliasSql"/> in place of <see cref="BuildSql"/>.
+    /// </summary>
+    [Parameter]
+    public bool OfferAlias { get; set; }
+
+    /// <summary>Gives the statement for a valid new name and the alias deadline, or null for none.</summary>
+    [Parameter]
+    public Func<string, string?, string>? BuildAliasSql { get; set; }
+
+    private bool _keepAlias;
+    private string _aliasDeadline = "";
+
+    private string StatementFor(string name) =>
+        OfferAlias && _keepAlias && BuildAliasSql is not null
+            ? BuildAliasSql(name, string.IsNullOrWhiteSpace(_aliasDeadline) ? null : _aliasDeadline)
+            : BuildSql(name);
 
     private string _name = "";
     private string? _error;
@@ -115,7 +158,7 @@
         _busy = true;
         try
         {
-            QueryResultModel result = await Queries.ExecuteAsync(BuildSql(newName));
+            QueryResultModel result = await Queries.ExecuteAsync(StatementFor(newName));
             if (!result.Success)
             {
                 _error = result.ErrorMessage ?? "Rename failed.";

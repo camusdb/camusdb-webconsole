@@ -46,7 +46,13 @@ the editor toolbar.
   transaction runs.
 - To set the isolation level, run `SET TRANSACTION ISOLATION LEVEL …` as the first statement after
   `BEGIN`. The console does not accept other words after `BEGIN`, `START TRANSACTION`, `COMMIT` or
-  `ROLLBACK`.
+  `ROLLBACK`. `BEGIN EDITION` is not a transaction statement: see the next item.
+- `BEGIN EDITION 'name'` starts an edition block in the open transaction. It must be the first schema
+  statement of the transaction, and `COMMIT` publishes the new
+  [schema edition](schema-browser.md#schema-editions). Outside a transaction, the console refuses it.
+  The block refuses row writes. *Open in editor* in the Editions dialog writes a block for you.
+- A transaction belongs to the edition of the session when it starts. The console does not change the
+  edition while a transaction is open.
 - When a statement in the transaction fails, CamusDB rolls back the transaction. The console closes
   the transaction, and the error message tells you. **Stop** during a statement has the same result.
 - A failed `COMMIT` also closes the transaction. The exception is `CADB0509`: the outcome of the
@@ -75,7 +81,6 @@ With `transactional_ddl_enabled` on (the default):
 | `CREATE TABLE`, `CREATE TABLE … AS`, `DROP TABLE`, the table, column and index renames, `DROP COLUMN`, `DROP INDEX`, `DROP CONSTRAINT`, a nullable `ADD COLUMN` with no default, `ALTER TABLE … SET` and `RESET`, the view statements, the rename and drop of a materialized view, sequences, triggers, functions, extensions, and `COMMENT ON` a table, column, index or other object | Part of the transaction. The statements after it see the change. `COMMIT` makes it visible to other sessions, and `ROLLBACK` undoes it. |
 | `ADD COLUMN` with a fill, `CREATE INDEX`, `ADD UNIQUE`, `ADD PRIMARY KEY`, `ADD CHECK`, `SET NOT NULL`, `ADD FOREIGN KEY` | Part of the transaction. On a table that other transactions write, CamusDB builds the index or checks the rows at once, and `COMMIT` makes the change readable. CamusDB refuses the statement with `CADB0538` when the transaction already wrote rows to the table or changed it. |
 | `TRUNCATE`, `ALTER TABLE … REWRITE STORAGE`, `ALTER SEQUENCE … RESTART`, `CREATE MATERIALIZED VIEW`, `REFRESH MATERIALIZED VIEW`, `CREATE TABLE … RELINK` | Refused with `CADB0538`. The transaction is rolled back. |
-| `CREATE`, `DROP`, `ALTER` or `RENAME DATABASE` | The console refuses it. |
 
 - One transaction at a time can change the schema of a database. A transaction that waits for longer
   than 30 s gets `CADB0504`. Schema DDL outside a transaction also waits for that transaction.
@@ -89,18 +94,17 @@ With `transactional_ddl_enabled` off:
 | Statement | Result |
 | --- | --- |
 | `TRUNCATE`, `ALTER TABLE … REWRITE STORAGE`, `ALTER SEQUENCE … RESTART` | Refused with `CADB0538`. The transaction is rolled back. |
-| `CREATE`, `DROP`, `ALTER` or `RENAME DATABASE` | The console refuses it. |
 | Other schema DDL, such as `CREATE TABLE`, `ALTER TABLE` and `DROP TABLE` | Commits at once. A `ROLLBACK` does not undo it. The result message tells you. |
 | Schema DDL on a table that the transaction wrote before | The `COMMIT` fails with `CADB0502`, and the writes are lost. |
 
-With the setting on or off, these statements commit at once:
+With the setting on or off, the server-level statements act in these ways:
 
-- users and grants, `FLUSH PRIVILEGES` and `FLUSH SESSIONS`
-- `SET CLUSTER SETTING` and `RESET CLUSTER SETTING`
-- `CANCEL QUERY` and `KILL TRANSACTION`
-- `COMMENT ON DATABASE`
-
-A `ROLLBACK` does not undo them, and the result message tells you.
+| Statement | Result |
+| --- | --- |
+| `CREATE`, `DROP`, `ALTER` or `RENAME DATABASE` (also the edition and alias forms of `ALTER DATABASE`), `COMMENT ON DATABASE`, `CREATE`, `ALTER` or `DROP USER`, `GRANT` and `REVOKE` on a table or a database, `SET CLUSTER SETTING` and `RESET CLUSTER SETTING` | The console refuses it, and the transaction stays open. Each one commits at once, so a `ROLLBACK` could not undo it. The server refuses it with `CADB0538` too, and that refusal rolls the transaction back. |
+| `GRANT` or `REVOKE` on a function, a procedure or an extension, for `PUBLIC` | Part of the transaction. `COMMIT` and `ROLLBACK` apply to it. |
+| `GRANT` or `REVOKE` on a function, a procedure or an extension, for a user | Commits at once. A `ROLLBACK` does not undo it. The result message tells you. |
+| `FLUSH PRIVILEGES`, `FLUSH SESSIONS`, `CANCEL QUERY` and `KILL TRANSACTION` | Runs at once, beside the transaction. The transaction stays open, and the result message tells you. |
 
 - A transaction stays in one database. While it is open, the console does not switch to another
   database, so the tree cannot open the tables of another database.

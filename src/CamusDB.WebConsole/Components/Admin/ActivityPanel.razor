@@ -153,7 +153,7 @@
                                 </td>
                                 <td>@row.Database</td>
                                 <td>
-                                    <span class="activity-state activity-state-@row.State">@row.State</span>
+                                    <span class="activity-state activity-state-@row.State.Replace(' ', '-')">@row.State</span>
                                     @if (row.IdleWithLocks)
                                     {
                                         <span class="activity-badge activity-badge-warn">holds locks</span>
@@ -276,6 +276,9 @@
         releases its locks, and its client gets <code>CADB0565</code>. <b>Cancel</b> runs
         <code>CANCEL QUERY</code>, which stops a read at its next row. A cancel cannot stop a write or a
         schema change. A user who is not a superuser sees and ends only that user's own rows.
+        <i>no client</i> marks the storage session of a transaction whose node stopped, usually in a crash.
+        It holds its locks until <code>transaction_client_lease_ms</code> (10 s by default) ends, and only a
+        superuser can kill it sooner.
     </div>
 </div>
 
@@ -374,9 +377,20 @@
     private static string KillTooltip(ActivityTransactionRow row, bool own) =>
         own
             ? "This is the console's own transaction. Run COMMIT or ROLLBACK in the editor to end it."
-            : row.State == "killing"
-                ? "A kill ended this transaction, and its rollback waits for a statement. Kill it again to see whether the rollback ended."
-                : "Kill this transaction: CamusDB rolls it back and releases its locks.";
+            : row.State switch
+            {
+                "killing" => "A kill ended this transaction, and its rollback waits for a statement. Kill it again to see whether the rollback ended.",
+                NoClientState => "The node that ran this transaction stopped renewing its storage session. CamusDB rolls the "
+                    + "session back when transaction_client_lease_ms ends. Kill it to roll it back now. Only a superuser can.",
+                _ => "Kill this transaction: CamusDB rolls it back and releases its locks.",
+            };
+
+    /// <summary>
+    /// The state of a storage session whose transaction's node stopped renewing it, usually because
+    /// that node crashed. The row has transport <c>storage</c>, and its client address is the node the
+    /// transaction ran on (the server's docs/query-activity.md, "Transactions of a crashed node").
+    /// </summary>
+    private const string NoClientState = "no client";
 
     private static string CancelTooltip(ActivityStatementRow row) =>
         row.CancelRequested

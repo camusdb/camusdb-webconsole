@@ -331,7 +331,7 @@
 
         try
         {
-            string database = Session.Database;
+            string database = Session.ConnectionDatabase;
             QueryResultModel result = await Queries.ExecuteAsync(sql);
             await History.AddAsync(sql, database, result);
 
@@ -568,13 +568,15 @@
                 }
 
                 string sql = statements[i];
+                // The schema tree knows the database by its name. The history keeps the edition too.
                 string database = Session.Database;
+                string historyDatabase = Session.ConnectionDatabase;
                 QueryResultModel result = await Queries.ExecutePagedAsync(sql, token);
 
                 tab.Results.Add(new StatementRun(sql, result));
                 tab.ActiveResult = tab.Results.Count - 1;
 
-                await History.AddAsync(sql, Session.Database, result);
+                await History.AddAsync(sql, historyDatabase, result);
 
                 SchemaEffect effect = result.Success ? SqlScript.SchemaEffectOf(sql) : SchemaEffect.None;
                 if (effect != SchemaEffect.None)

@@ -57,7 +57,7 @@ an idle transaction after `transaction_idle_timeout_ms` (5 minutes by default).
 | --- | --- |
 | **transaction** | The id that `KILL TRANSACTION` takes, the node and the transport. *this console* marks the console's own transaction. |
 | **user**, **client** | The user who began it (NULL with authentication off) and the client address |
-| **state** | `idle`, `running`, `finalizing` or `killing`. *holds locks* marks an idle transaction that wrote keys or holds the DDL lock. |
+| **state** | `idle`, `running`, `finalizing`, `killing` or `no client`. *holds locks* marks an idle transaction that wrote keys or holds the DDL lock. |
 | **age**, **idle** | How long it is open, and how long it waits for its client |
 | **keys written** | The rows, index entries and other keys that it wrote. Each one is a row lock. |
 | **DDL lock** | *held* when a schema statement of the transaction holds the DDL lock of its database |
@@ -96,5 +96,9 @@ console's own transaction.
 - The kill button is disabled for the console's own transaction. Run `COMMIT` or `ROLLBACK` in the
   editor to end it.
 - A user who is not a superuser sees and ends only the transactions and statements of that user.
+- A `no client` row is the storage session of a transaction whose node stopped, usually in a crash. Its
+  transport is `storage`, its user is NULL, and its client is the node that the transaction ran on. The
+  session holds its locks until the server's `transaction_client_lease_ms` ends (10 s by default). Only a
+  user who sees every transaction sees the row, and only a superuser can kill it sooner.
 - With the **Cluster** scope, a node that does not answer shows as a warning above the lists.
 - **Take reading** reads the lists again. **Auto every 5s** reads them each 5 seconds.

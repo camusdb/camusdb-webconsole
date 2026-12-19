@@ -29,7 +29,7 @@ A user can change the endpoint, the database, the protocol, the timeout and the 
 | Key | Description |
 | --- | --- |
 | `Endpoint` | CamusDB base URL. With `Protocol=grpc`, use the gRPC port |
-| `Database` | Session database |
+| `Database` | Session database. `database@edition` also selects a [schema edition](schema-browser.md#schema-editions), and an alias of a renamed database reaches that database |
 | `Protocol` | `rest` (default) or `grpc` |
 | `TimeoutSeconds` | Request timeout, in seconds. A value above 600 becomes 600 |
 | `MaxRows` | Rows in one page of the results grid. It is also the row limit for exports and for a statement that the grid cannot page. A value above 100000 becomes 100000 |
@@ -57,7 +57,7 @@ The console stores this UI state in the browser's `localStorage` and restores it
 
 - The width of the schema sidebar
 - The split between the editor and the results
-- The session database
+- The session database, without its schema edition
 - The user name
 - The view for query plans (table, steps or graph)
 - All open SQL tabs, with their text
