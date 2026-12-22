@@ -40,7 +40,7 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: radial-gradient(90% 60% at 80% 0%, color-mix(in srgb, var(--mud-palette-primary, #594AE2) 12%, transparent), transparent 60%), radial-gradient(80% 55% at 0% 100%, color-mix(in srgb, var(--mud-palette-info, #2196f3) 16%, transparent), transparent 62%), rgba(8, 12, 20, 0.5);
+    background: radial-gradient(90% 60% at 80% 0%, color-mix(in srgb, var(--mud-palette-primary, #2d70f0) 12%, transparent), transparent 60%), radial-gradient(80% 55% at 0% 100%, color-mix(in srgb, var(--mud-palette-info, #4e97f9) 16%, transparent), transparent 62%), rgba(8, 12, 20, 0.5);
 }
 
 .components-reconnect-surface {
@@ -161,7 +161,7 @@ dialog[open].components-resume-failed .components-resume-failed-visible {
         width: 9px;
         height: 9px;
         border-radius: 50%;
-        background-color: var(--mud-palette-primary, #594AE2);
+        background-color: var(--mud-palette-primary, #2d70f0);
         animation: reconnect-pulse 1.2s infinite ease-in-out both;
     }
 
@@ -191,7 +191,7 @@ dialog[open].components-resume-failed .components-resume-failed-visible {
     padding: 8px 16px;
     border: 1px solid transparent;
     border-radius: 999px;
-    background-color: var(--mud-palette-primary, #594AE2);
+    background-color: var(--camus-primary-fill, #2d70f0);
     color: #fff;
     font-size: 0.875rem;
     font-weight: 600;

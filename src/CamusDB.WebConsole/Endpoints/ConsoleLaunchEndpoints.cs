@@ -188,7 +188,7 @@ public static class ConsoleLaunchEndpoints
     private static IResult ExpiredPage() =>
         Results.Content(
             "<!doctype html><meta charset=\"utf-8\"><title>Link expired</title>"
-            + "<body style=\"font-family:system-ui;padding:2rem;color:#e8eaed;background:#1a1c1e\">"
+            + "<body style=\"font-family:system-ui;padding:2rem;color:#dce4ef;background:#0b1018\">"
             + "<h1 style=\"font-size:1.1rem\">This console link has expired</h1>"
             + "<p>Launch links may be opened once, and only for a short time. Ask the application "
             + "that sent you here for a new one.</p></body>",

@@ -551,45 +551,81 @@
      * vs-dark and vs plus the console's own token colors. Rules are matched by longest dot-prefix,
      * and the tokens carry a `.sql` postfix, so these must name `<token>.sql` to beat monaco's
      * built-in `string.sql` (a hard red) rather than losing to it.
+     *
+     * The dark colors are those of the code blocks on camusdb.github.io (src/prism/camusTheme.js).
+     * The site has no light code theme, so the light colors are darker shades of the same hues.
      */
-    const themes = {
-        'camus-dark': {
-            base: 'vs-dark',
+    function buildTheme(base, c) {
+        return {
+            base,
             inherit: true,
             rules: [
+                { token: '', foreground: c.text },
+                // No postfix here, so `keyword.block.sql` and the C# of an inline function match too.
+                { token: 'comment', foreground: c.comment, fontStyle: 'italic' },
+                { token: 'keyword', foreground: c.keyword },
+                { token: 'type', foreground: c.type },
+                { token: 'number', foreground: c.number },
+                { token: 'delimiter', foreground: c.operator },
+                { token: 'string', foreground: c.string },
+                { token: 'variable.parameter', foreground: c.name },
+                { token: 'operator.sql', foreground: c.operator },
+
                 // Both quote styles — CamusDB parses "..." and '...' alike.
-                { token: 'string.sql', foreground: 'C792EA' },
-                { token: 'string.escape.sql', foreground: 'E5B9F0' },
+                { token: 'string.sql', foreground: c.string },
+                { token: 'string.escape.sql', foreground: c.type },
 
                 // Backtick-quoted identifiers: `games`
-                { token: 'identifier.escaped.sql', foreground: 'FA8072' },
+                { token: 'identifier.escaped.sql', foreground: c.name },
 
-                // Function names: pink in place of monaco's default magenta (FF00FF).
-                { token: 'predefined.sql', foreground: 'FF79C6' },
+                // Function names, in place of monaco's default magenta (FF00FF).
+                { token: 'predefined.sql', foreground: c.function },
 
                 // The Code view of the JSON dialog: the colors of its tree, from console.css.
-                { token: 'string.key.json', foreground: 'B388FF' },
-                { token: 'string.value.json', foreground: '5CDB95' },
-                { token: 'number.json', foreground: '4EA1FF' },
-                { token: 'keyword.json', foreground: 'E91E8C' },
+                { token: 'string.key.json', foreground: c.jsonKey },
+                { token: 'string.value.json', foreground: c.jsonString },
+                { token: 'number.json', foreground: c.jsonNumber },
+                { token: 'keyword.json', foreground: c.jsonKeyword },
             ],
-            colors: {},
-        },
-        'camus-light': {
-            base: 'vs',
-            inherit: true,
-            rules: [
-                { token: 'string.sql', foreground: '8E3DAF' },
-                { token: 'string.escape.sql', foreground: 'B565D0' },
-                { token: 'identifier.escaped.sql', foreground: 'C0392B' },
-                { token: 'predefined.sql', foreground: 'D6336C' },
-                { token: 'string.key.json', foreground: '6A3FD1' },
-                { token: 'string.value.json', foreground: '137A43' },
-                { token: 'number.json', foreground: '1764C4' },
-                { token: 'keyword.json', foreground: 'C2166F' },
-            ],
-            colors: {},
-        },
+            colors: {
+                'editor.background': c.background,
+                'editor.foreground': '#' + c.text,
+                'editorLineNumber.foreground': c.lineNumber,
+                'editorLineNumber.activeForeground': c.accent,
+                'editorCursor.foreground': c.accent,
+                'editor.selectionBackground': c.selection,
+                'editor.lineHighlightBorder': c.hover,
+                'focusBorder': c.accent,
+                'editorWidget.background': c.widget,
+                'editorWidget.border': c.border,
+                'editorHoverWidget.background': c.widget,
+                'editorHoverWidget.border': c.border,
+                'editorSuggestWidget.background': c.widget,
+                'editorSuggestWidget.border': c.border,
+                'editorSuggestWidget.selectedBackground': c.selected,
+                'editorSuggestWidget.selectedForeground': '#' + c.text,
+                'editorSuggestWidget.highlightForeground': c.accent,
+                'editorSuggestWidget.focusHighlightForeground': c.accent,
+                'list.hoverBackground': c.hover,
+            },
+        };
+    }
+
+    const themes = {
+        'camus-dark': buildTheme('vs-dark', {
+            text: 'E2E8F0', comment: '64748B', keyword: 'C4B5FD', type: '5EEAD4', number: 'FDBA74',
+            operator: '94A3B8', string: '86EFAC', name: '60A5FA', function: '7DD3FC',
+            jsonKey: 'B388FF', jsonString: '86EFAC', jsonNumber: '78B4FB', jsonKeyword: 'FDBA74',
+            background: '#0b1018', lineNumber: '#536078', accent: '#78b4fb', selection: '#2d70f055',
+            widget: '#101721', border: '#27313e', selected: '#212c3d', hover: '#192231',
+        }),
+        'camus-light': buildTheme('vs', {
+            text: '100F2F', comment: '64748B', keyword: '6D28D9', type: '0F766E', number: '9A3412',
+            operator: '56607A', string: '137A43', name: '1459DB', function: '0369A1',
+            jsonKey: '6A3FD1', jsonString: '137A43', jsonNumber: '1459DB', jsonKeyword: '9A3412',
+            background: '#ffffff', lineNumber: '#64748b', accent: '#1459db', selection: '#97c7fb80',
+            widget: '#ffffff', border: '#d8e3f4', selected: '#d6e6fe', hover: '#e6effe',
+        }),
     };
 
     /** The editor theme for the page theme, which App.razor and theme.js keep on <html>. */

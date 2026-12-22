@@ -1,27 +1,34 @@
 /* Dark is the default. App.razor writes data-theme="light" on <html> from the camus-theme cookie, and
    js/theme.js changes it when the visitor toggles the theme. MainLayout holds the matching MudBlazor
-   palettes and camus-sql.js the matching editor themes. */
+   palettes and camus-sql.js the matching editor themes. The colors are the brand colors of the
+   camusdb.github.io site. The dark surfaces are those of its playgrounds: almost black, with quiet lines,
+   so that the brand blue is the accent. The light ones are those of its diagrams. */
 :root {
     color-scheme: dark;
-    --camus-bg: #1a1c1e;
-    --camus-surface: #212427;
-    --camus-surface-2: #2a2d31;
-    --camus-border: #3a3f45;
-    --camus-text: #e8eaed;
-    --camus-muted: #9aa0a6;
+    --camus-bg: #0b1018;
+    --camus-surface: #101721;
+    --camus-surface-2: #192231;
+    --camus-border: #222c3a;
+    --camus-text: #dce4ef;
+    --camus-muted: #93a1b5;
+    /* The brand blue: --camus-primary for text, lines and tints, --camus-primary-fill below text. */
+    --camus-primary: #4e97f9;
+    --camus-primary-fill: #2d70f0;
+    --camus-on-primary: #ffffff;
+    --camus-secondary: #212c3d;
+    /* Green says "success" or "on". It is not a brand color. */
     --camus-green: #2ecc71;
     --camus-green-dim: #1e9e55;
-    --camus-on-green: #0b1a10;
-    --camus-pink: #e91e8c;
-    --camus-timestamp: #5cdb95;
-    --camus-accent: #4ea1ff;
+    --camus-highlight: #fdba74;
+    --camus-timestamp: #86efac;
+    --camus-accent: #78b4fb;
     --camus-danger: #ef5350;
     --camus-warn: #ffb74d;
     /* Hover tints are this color at a low alpha: white lightens a dark surface, black darkens a light one. */
     --camus-overlay-rgb: 255, 255, 255;
-    --camus-header-hover: #30353b;
-    --camus-shadow: rgba(0, 0, 0, 0.45);
-    --camus-plan-edge: #5f6670;
+    --camus-header-hover: #212c3d;
+    --camus-shadow: rgba(0, 0, 0, 0.5);
+    --camus-plan-edge: #4b5a70;
     --camus-kind-join: #b388ff;
     --camus-kind-filter: #ffb74d;
     --camus-kind-aggregate: #4dd0e1;
@@ -38,24 +45,27 @@
 /* The accents are darker than in the dark theme so that text in them keeps its contrast on white. */
 :root[data-theme="light"] {
     color-scheme: light;
-    --camus-bg: #f4f5f7;
+    --camus-bg: #f4f8ff;
     --camus-surface: #ffffff;
-    --camus-surface-2: #eceef1;
-    --camus-border: #d4d8dd;
-    --camus-text: #1f2328;
-    --camus-muted: #5f6670;
+    --camus-surface-2: #e6effe;
+    --camus-border: #d8e3f4;
+    --camus-text: #100f2f;
+    --camus-muted: #56607a;
+    --camus-primary: #1760ea;
+    --camus-primary-fill: #2d70f0;
+    --camus-on-primary: #ffffff;
+    --camus-secondary: #4e4ecc;
     --camus-green: #18803f;
     --camus-green-dim: #12662f;
-    --camus-on-green: #ffffff;
-    --camus-pink: #c2166f;
+    --camus-highlight: #9a3412;
     --camus-timestamp: #137a43;
-    --camus-accent: #1764c4;
+    --camus-accent: #1459db;
     --camus-danger: #c62828;
     --camus-warn: #a15c00;
     --camus-overlay-rgb: 0, 0, 0;
-    --camus-header-hover: #e2e5e9;
-    --camus-shadow: rgba(15, 20, 25, 0.16);
-    --camus-plan-edge: #a3aab3;
+    --camus-header-hover: #d6e6fe;
+    --camus-shadow: rgba(16, 15, 47, 0.16);
+    --camus-plan-edge: #97a9cc;
     --camus-kind-join: #6a3fd1;
     --camus-kind-filter: #b26200;
     --camus-kind-aggregate: #00838f;
@@ -133,7 +143,7 @@ html, body {
 
 .schema-split-handle:hover,
 .schema-split-handle:active {
-    background: var(--camus-green-dim);
+    background: var(--camus-primary);
 }
 
 .schema-split-overlay {
@@ -197,9 +207,9 @@ html, body {
 
 .schema-node.active,
 .schema-db.active {
-    background: color-mix(in srgb, var(--camus-green) 14%, transparent);
+    background: color-mix(in srgb, var(--camus-primary) 14%, transparent);
     color: var(--camus-text);
-    box-shadow: inset 3px 0 0 var(--camus-green);
+    box-shadow: inset 3px 0 0 var(--camus-primary);
 }
 
 .schema-db-name,
@@ -218,11 +228,11 @@ html, body {
 
 .schema-db.active .schema-db-name {
     font-weight: 650;
-    color: var(--camus-green);
+    color: var(--camus-primary);
 }
 
 .schema-db-icon-active {
-    color: var(--camus-green) !important;
+    color: var(--camus-primary) !important;
 }
 
 .schema-db-badge {
@@ -233,8 +243,8 @@ html, body {
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--camus-on-green);
-    background: var(--camus-green);
+    color: var(--camus-on-primary);
+    background: var(--camus-primary-fill);
     flex-shrink: 0;
 }
 
@@ -323,7 +333,7 @@ html, body {
     border-bottom: 1px solid var(--camus-bg);
     margin-bottom: -1px;
     font-weight: 600;
-    box-shadow: inset 0 2px 0 var(--camus-green);
+    box-shadow: inset 0 2px 0 var(--camus-primary);
 }
 
 .query-tab-title {
@@ -377,9 +387,9 @@ html, body {
 }
 
 .query-tab-add:hover {
-    color: var(--camus-green);
-    border-color: var(--camus-green);
-    background: color-mix(in srgb, var(--camus-green) 8%, transparent);
+    color: var(--camus-primary);
+    border-color: var(--camus-primary);
+    background: color-mix(in srgb, var(--camus-primary) 8%, transparent);
 }
 
 .query-split {
@@ -431,7 +441,7 @@ html, body {
 
 .split-handle:hover,
 .split-handle:active {
-    background: var(--camus-green-dim);
+    background: var(--camus-primary);
 }
 
 .split-overlay {
@@ -557,8 +567,8 @@ html, body {
 }
 
 .results-view-toggle button.active {
-    background: color-mix(in srgb, var(--camus-green) 12%, transparent);
-    color: var(--camus-green);
+    background: color-mix(in srgb, var(--camus-primary) 12%, transparent);
+    color: var(--camus-primary);
 }
 
 .toolbar-spacer {
@@ -627,7 +637,7 @@ html, body {
     background: var(--camus-bg);
     border-color: var(--camus-border);
     color: var(--camus-text);
-    box-shadow: inset 0 2px 0 var(--camus-green);
+    box-shadow: inset 0 2px 0 var(--camus-primary);
 }
 
 .result-tab.failed {
@@ -665,14 +675,14 @@ html, body {
     border: 1px solid var(--camus-border);
     border-radius: 4px;
     background: transparent;
-    color: var(--camus-green);
+    color: var(--camus-primary);
     font: inherit;
     cursor: pointer;
 }
 
 .results-fetch-more:hover:not(:disabled) {
-    border-color: var(--camus-green);
-    background: color-mix(in srgb, var(--camus-green) 8%, transparent);
+    border-color: var(--camus-primary);
+    background: color-mix(in srgb, var(--camus-primary) 8%, transparent);
 }
 
 .results-fetch-more:disabled {
@@ -1286,8 +1296,8 @@ html, body {
 }
 
 .pg-zoom button.active {
-    background: color-mix(in srgb, var(--camus-green) 12%, transparent);
-    color: var(--camus-green);
+    background: color-mix(in srgb, var(--camus-primary) 12%, transparent);
+    color: var(--camus-primary);
 }
 
 .pg-body {
@@ -1828,7 +1838,7 @@ html, body {
 
 .results-table th .col-sort {
     margin-left: 4px;
-    color: var(--camus-green);
+    color: var(--camus-primary);
     font-size: 0.625rem;
 }
 
@@ -2126,7 +2136,7 @@ select.cell-editor option {
 }
 
 .cell-bool {
-    color: var(--camus-pink);
+    color: var(--camus-highlight);
 }
 
 .cell-json {
@@ -2404,9 +2414,16 @@ select.cell-editor option {
     font-size: 0.8rem;
 }
 
+/* The dark theme has a light primary, for text on navy. White text needs the deeper brand blue. */
+.mud-button-filled-primary {
+    --mud-palette-primary: var(--camus-primary-fill);
+    --mud-palette-primary-darken: color-mix(in srgb, var(--camus-primary-fill) 85%, #000);
+    --mud-palette-primary-text: var(--camus-on-primary);
+}
+
 .run-btn {
-    background: var(--camus-green) !important;
-    color: var(--camus-on-green) !important;
+    background: var(--camus-primary-fill) !important;
+    color: var(--camus-on-primary) !important;
     font-weight: 600 !important;
 }
 
@@ -2423,9 +2440,13 @@ select.cell-editor option {
     overflow-y: auto;
 }
 
+.run-script-btn:not(:disabled) {
+    border-color: var(--camus-border) !important;
+}
+
 .configure-btn {
-    background: var(--camus-pink) !important;
-    color: #fff !important;
+    background: var(--camus-secondary) !important;
+    color: var(--camus-on-primary) !important;
 }
 
 .empty-state {
@@ -2494,8 +2515,8 @@ select.cell-editor option {
 }
 
 .admin-tab.active {
-    color: var(--camus-green);
-    border-bottom-color: var(--camus-green);
+    color: var(--camus-primary);
+    border-bottom-color: var(--camus-primary);
 }
 
 .admin-pane {
@@ -2695,7 +2716,7 @@ select.cell-editor option {
 
 /* A histogram whose worst observation grew inside the window: a new outlier landed. */
 .cell-max-grew {
-    color: var(--camus-pink);
+    color: var(--camus-highlight);
     font-weight: 600;
 }
 

@@ -94,39 +94,42 @@
     {
         PaletteDark = new PaletteDark
         {
-            Black = "#0f1113",
-            Background = "#1a1c1e",
-            Surface = "#212427",
-            DrawerBackground = "#212427",
-            AppbarBackground = "#212427",
-            TextPrimary = "#e8eaed",
-            TextSecondary = "#9aa0a6",
-            Primary = "#2ecc71",
-            Secondary = "#e91e8c",
-            Info = "#4ea1ff",
+            Black = "#070b11",
+            Background = "#0b1018",
+            Surface = "#101721",
+            DrawerBackground = "#101721",
+            AppbarBackground = "#101721",
+            AppbarText = "#edf2f9",
+            TextPrimary = "#dce4ef",
+            TextSecondary = "#93a1b5",
+            Primary = "#4e97f9",
+            Secondary = "#4e4ecc",
+            Info = "#78b4fb",
             Success = "#2ecc71",
             Error = "#ef5350",
-            Divider = "#3a3f45",
-            LinesDefault = "#3a3f45",
+            Divider = "#222c3a",
+            LinesDefault = "#222c3a",
+            LinesInputs = "#354152",
+            ActionDefault = "#93a1b5",
         },
         // Same values as the light tokens in console.css.
         PaletteLight = new PaletteLight
         {
-            Black = "#1f2328",
-            Background = "#f4f5f7",
+            Black = "#100f2f",
+            Background = "#f4f8ff",
             Surface = "#ffffff",
             DrawerBackground = "#ffffff",
             AppbarBackground = "#ffffff",
-            AppbarText = "#1f2328",
-            TextPrimary = "#1f2328",
-            TextSecondary = "#5f6670",
-            Primary = "#18803f",
-            Secondary = "#c2166f",
-            Info = "#1764c4",
+            AppbarText = "#100f2f",
+            TextPrimary = "#100f2f",
+            TextSecondary = "#56607a",
+            Primary = "#1760ea",
+            Secondary = "#4e4ecc",
+            Info = "#1459db",
             Success = "#18803f",
             Error = "#c62828",
-            Divider = "#d4d8dd",
-            LinesDefault = "#d4d8dd",
+            Divider = "#d8e3f4",
+            LinesDefault = "#d8e3f4",
         },
         Typography = new Typography
         {
@@ -134,6 +137,8 @@
             {
                 FontFamily = ["IBM Plex Sans", "Segoe UI", "sans-serif"],
             },
+            // The labels as they are written, not in capitals.
+            Button = new ButtonTypography { TextTransform = "none", LetterSpacing = "normal" },
         },
     };
 

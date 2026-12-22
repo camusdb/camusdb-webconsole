@@ -121,8 +121,9 @@ With the setting on or off, the server-level statements act in these ways:
 `wwwroot/js/camus-sql.js` gives highlighting and completion for CamusDB SQL. Its keyword and function
 lists come from the server's lexer and scalar function registry.
 
-- Backtick names show in salmon and string literals in purple. Both colors are in the `camus-dark`
-  theme at the top of that file.
+- The dark editor theme uses the code colors of camusdb.github.io: keywords in violet, string literals
+  in green, functions in light blue and backtick names in blue. The light theme uses darker shades of
+  the same colors. Both are in `themes` in that file.
 - The body of an inline function or trigger, between dollar quotes, gets the colors of Monaco's C#
   language.
 - Some words get a color only where the server gives them a meaning. For example, `INTERVAL` is a
