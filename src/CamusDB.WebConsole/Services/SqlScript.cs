@@ -189,14 +189,15 @@ public static class SqlScript
     /// <summary>
     /// The statement that a leading <c>WITH</c> clause introduces: the text from its first keyword, such
     /// as <c>SELECT</c> in <c>WITH s AS (…) SELECT …</c> or <c>UPDATE</c> in <c>WITH s AS (…) UPDATE …</c>.
-    /// A statement with no <c>WITH</c> clause comes back unchanged.
+    /// For a statement with no <c>WITH</c> clause, the text from its first token. Leading white space and
+    /// comments are skipped in both cases, so a prefix check sees the first keyword.
     ///
     /// <para>The server accepts a <c>WITH</c> in front of a <c>SELECT</c>, an <c>INSERT</c>, an
     /// <c>UPSERT</c>, an <c>UPDATE</c> and a <c>DELETE</c>, and it runs the statement after the clause.
     /// So the console chooses the reader, the paging and the message from that statement, as the
     /// driver (<c>CamusSqlSyntax.SkipLeadingWith</c>) chooses the endpoint. The clause has the form
     /// <c>WITH [RECURSIVE] name [(columns)] AS [[NOT] MATERIALIZED] (query) [, …]</c>. When the text does
-    /// not have that form, the statement comes back unchanged, and the server reports the error.</para>
+    /// not have that form, the text from the <c>WITH</c> comes back, and the server reports the error.</para>
     /// </summary>
     public static string SkipLeadingWith(string sql)
     {
@@ -207,9 +208,14 @@ public static class SqlScript
                 tokens.Add(token);
         }
 
+        if (tokens.Count == 0)
+            return "";
+
+        string statement = sql[tokens[0].Start..];
+
         int i = 0;
         if (!IsWord(sql, tokens, i, "WITH"))
-            return sql;
+            return statement;
         i++;
 
         if (IsWord(sql, tokens, i, "RECURSIVE"))
@@ -218,18 +224,18 @@ public static class SqlScript
         while (true)
         {
             if (i >= tokens.Count || tokens[i].Kind is not (TokenKind.Word or TokenKind.QuotedIdentifier))
-                return sql;
+                return statement;
             i++;
 
             if (IsSymbol(sql, tokens, i, '('))
             {
                 i = SkipParentheses(sql, tokens, i);
                 if (i < 0)
-                    return sql;
+                    return statement;
             }
 
             if (!IsWord(sql, tokens, i, "AS"))
-                return sql;
+                return statement;
             i++;
 
             if (IsWord(sql, tokens, i, "NOT"))
@@ -238,11 +244,11 @@ public static class SqlScript
                 i++;
 
             if (!IsSymbol(sql, tokens, i, '('))
-                return sql;
+                return statement;
 
             i = SkipParentheses(sql, tokens, i);
             if (i < 0 || i >= tokens.Count)
-                return sql;
+                return statement;
 
             if (!IsSymbol(sql, tokens, i, ','))
                 return sql[tokens[i].Start..];
