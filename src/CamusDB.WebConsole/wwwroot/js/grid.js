@@ -12,6 +12,9 @@
  * A data tab can also change a cell in place. A double-click, or Enter or F2 on the selected cell,
  * asks the grid for an editor: an element with data-grid-editor. The grid keeps the edit on the
  * server. This script sends the editor's value when Enter, Tab or a click outside ends the edit.
+ *
+ * A drag of the handle in a header, an element with data-col-resize, changes the width of its column.
+ * The script sets the widths during the drag, and sends them to the grid at the end of it.
  */
 window.camusGrid = (function () {
   /** data-grid-id → DotNetObjectReference of the grid. */
@@ -19,6 +22,15 @@ window.camusGrid = (function () {
 
   /** The grid and the last cell under the pointer while the left button is down on a cell. */
   let drag = null;
+
+  /** The column resize while the pointer is down on a header handle. */
+  let resize = null;
+
+  /** True from the end of a resize until the click that the browser makes from it. */
+  let resized = false;
+
+  /** MinColumnWidth of ResultsGrid.razor. */
+  const minColumnWidth = 40;
 
   function gridOf(element) {
     const wrap = element && element.closest ? element.closest(".results-grid-wrap[data-grid-id]") : null;
@@ -136,6 +148,85 @@ window.camusGrid = (function () {
     }
   }
 
+  function handleOf(element) {
+    return element && element.closest ? element.closest("[data-col-resize]") : null;
+  }
+
+  function headerWidths(table) {
+    return Array.from(table.tHead.rows[0].cells, (th) => Math.round(th.getBoundingClientRect().width));
+  }
+
+  /** Gives each column a fixed width. ResultsGrid.razor renders the same class and styles. */
+  function applyWidths(table, widths) {
+    const cols = table.querySelectorAll("colgroup > col");
+    widths.forEach((width, i) => { cols[i].style.width = width + "px"; });
+    table.style.width = widths.reduce((sum, width) => sum + width, 0) + "px";
+    table.classList.add("results-table-sized");
+  }
+
+  /** The width that the column takes for its header and the cells on the screen, with no fixed widths. */
+  function contentWidth(table, column) {
+    const cols = Array.from(table.querySelectorAll("colgroup > col"));
+    const before = { sized: table.classList.contains("results-table-sized"), style: table.style.cssText, cols: cols.map((c) => c.style.width) };
+
+    table.classList.remove("results-table-sized");
+    table.style.width = "max-content";
+    table.style.minWidth = "0";
+    cols.forEach((c) => { c.style.width = ""; });
+    const width = Math.ceil(table.tHead.rows[0].cells[column].getBoundingClientRect().width);
+
+    table.style.cssText = before.style;
+    table.classList.toggle("results-table-sized", before.sized);
+    cols.forEach((c, i) => { c.style.width = before.cols[i]; });
+    return width;
+  }
+
+  document.addEventListener("pointerdown", (e) => {
+    const handle = e.button === 0 && e.isPrimary ? handleOf(e.target) : null;
+    const grid = handle ? gridOf(handle) : null;
+    if (!grid) return;
+
+    const table = handle.closest("table");
+    resize = { ref: grid.ref, handle, table, column: Number(handle.dataset.colResize), startX: e.clientX, start: headerWidths(table), widths: null };
+    // The handle gets the pointer until the button goes up, also outside the grid.
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+  });
+
+  document.addEventListener("pointermove", (e) => {
+    if (!resize || !e.isPrimary) return;
+    const delta = Math.round(e.clientX - resize.startX);
+    // A click or a double-click can move the pointer a little. It is not a drag.
+    if (!resize.widths && Math.abs(delta) < 3) return;
+
+    resize.widths = resize.start.slice();
+    resize.widths[resize.column] = Math.max(minColumnWidth, resize.start[resize.column] + delta);
+    applyWidths(resize.table, resize.widths);
+  });
+
+  function endResize(e) {
+    if (!resize || !e.isPrimary) return;
+    const { ref, handle, widths } = resize;
+    resize = null;
+    handle.classList.remove("dragging");
+    if (!widths) return;
+
+    resized = true;
+    setTimeout(() => { resized = false; }, 0);
+    call(ref, "SetColumnWidths", widths);
+  }
+
+  document.addEventListener("pointerup", endResize);
+  document.addEventListener("pointercancel", endResize);
+
+  // A click on the header sorts. The click of a resize must not, and it can land on the header itself.
+  // In the capture phase of the window, so that it stops before Blazor sees it.
+  window.addEventListener("click", (e) => {
+    if (!resized && !(handleOf(e.target) && gridOf(e.target))) return;
+    resized = false;
+    e.stopPropagation();
+  }, true);
+
   document.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
     // A click in the editor puts the cursor in its text, as in each other input.
@@ -188,6 +279,18 @@ window.camusGrid = (function () {
   document.addEventListener("dblclick", (e) => {
     if (editorOf(e.target)) return;
     const grid = gridOf(e.target);
+
+    const handle = grid ? handleOf(e.target) : null;
+    if (handle) {
+      const table = handle.closest("table");
+      const column = Number(handle.dataset.colResize);
+      const widths = headerWidths(table);
+      widths[column] = Math.max(minColumnWidth, contentWidth(table, column));
+      applyWidths(table, widths);
+      call(grid.ref, "SetColumnWidths", widths);
+      return;
+    }
+
     const cell = grid ? cellOf(e.target) : null;
     if (!cell) return;
 

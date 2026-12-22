@@ -181,7 +181,16 @@ else
         }
         else
         {
-            <table class="results-table">
+            @* The key gives a result with other columns a new table, without the widths that grid.js set. *@
+            <table @key="ColumnWidthKey"
+                   class="@(ColumnWidths is null ? "results-table" : "results-table results-table-sized")"
+                   style="@(ColumnWidths is { } widths ? $"width:{widths.Sum()}px" : null)">
+                <colgroup>
+                    @for (int c = 0; c < TableColumnCount; c++)
+                    {
+                        <col style="@(ColumnWidths is { } set ? $"width:{set[c]}px" : null)" />
+                    }
+                </colgroup>
                 <thead>
                     <tr>
                         @for (int c = 0; c < Result.Columns.Count; c++)
@@ -201,6 +210,10 @@ else
                                     }
                                 </span>
                                 <span class="col-type">@col.TypeName</span>
+                                @* grid.js handles the drag, and keeps its clicks away from the sort of the header. *@
+                                <span class="col-resize"
+                                      data-col-resize="@index"
+                                      title="Drag to change the width. Double-click to fit the content."></span>
                             </th>
                         }
                         @if (ShowRowActions)
@@ -503,6 +516,23 @@ else
     private List<int> _rowIndexes = [];
     private QueryResultModel? _viewSource;
     private string _columnShape = "";
+
+    /// <summary>
+    /// The column widths in pixels that the user set, for each <see cref="ColumnWidthKey"/>. A new run
+    /// of the query, and a change of the tab and back, keep them.
+    /// </summary>
+    private readonly Dictionary<string, int[]> _columnWidths = new(StringComparer.Ordinal);
+
+    private const int MinColumnWidth = 40;
+    private const int MaxColumnWidth = 10_000;
+
+    /// <summary>The columns of the table: those of the result, and the row actions of a data tab.</summary>
+    private int TableColumnCount => (Result?.Columns.Count ?? 0) + (ShowRowActions ? 1 : 0);
+
+    private string ColumnWidthKey => ShowRowActions ? _columnShape + "\n(actions)" : _columnShape;
+
+    /// <summary>The widths of the table's columns, or null while the browser sizes them to their content.</summary>
+    private int[]? ColumnWidths => _columnWidths.GetValueOrDefault(ColumnWidthKey);
     private int? _sortColumn;
     private bool _sortDescending;
     private string _quickFilter = "";
@@ -844,6 +874,21 @@ else
         rows == 1 && columns == 1
             ? "1 cell"
             : $"{rows:N0} row{(rows == 1 ? "" : "s")} × {columns:N0} column{(columns == 1 ? "" : "s")}";
+
+    /// <summary>
+    /// The end of a column resize. grid.js already shows these widths. The grid keeps them, so that the
+    /// next render does not remove them.
+    /// </summary>
+    [JSInvokable]
+    public void SetColumnWidths(int[] widths)
+    {
+        // The result changed while the call was on its way.
+        if (widths.Length != TableColumnCount)
+            return;
+
+        _columnWidths[ColumnWidthKey] = Array.ConvertAll(widths, w => Math.Clamp(w, MinColumnWidth, MaxColumnWidth));
+        StateHasChanged();
+    }
 
     /// <summary>
     /// A click selects one cell. A Shift+click, and each cell that a drag passes over, moves the end of

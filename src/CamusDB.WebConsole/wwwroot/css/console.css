@@ -1849,6 +1849,53 @@ html, body {
     font-weight: 400;
 }
 
+/* The handle on the right edge of a result column. grid.js drags it. */
+.col-resize {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 9px;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.col-resize::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 2px;
+}
+
+.col-resize:hover::after,
+.col-resize.dragging::after {
+    background: var(--camus-primary);
+}
+
+/* A table with widths that the user set. The columns keep them, whatever their content is. */
+.results-table-sized {
+    table-layout: fixed;
+    min-width: 0;
+}
+
+.results-table-sized th:not(.results-actions-col),
+.results-table-sized td:not(.results-actions-col),
+.results-table-sized .col-name,
+.results-table-sized .col-type {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.results-table-sized .col-name {
+    display: block;
+}
+
+.results-table-sized .cell-json-text {
+    max-width: 100%;
+}
+
 .results-table tr:hover td {
     background: rgba(var(--camus-overlay-rgb), 0.03);
 }

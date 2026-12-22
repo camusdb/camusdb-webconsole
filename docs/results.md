@@ -44,6 +44,16 @@ sort. A `NUMERIC` sorts by its exact value. `NULL` comes first.
 | Query tab | The rows that the grid holds. The filter box is **Filter loaded rows**. To include all rows, fetch more rows first |
 | Data tab (*Edit/View Data*) | The whole table, on the server. A header click adds `ORDER BY`. The **WHERE** box takes a SQL condition (press Enter). The console writes the new query into the tab's editor, so you always see the SQL. A condition with `;` is refused |
 
+## Column widths
+
+Drag the right edge of a column header to change the width of the column. The other columns keep their
+width. Text that does not fit ends with `…`.
+
+Double-click the edge to fit the column to its header and to the rows on the screen.
+
+The grid keeps the widths when you run the query again, sort, filter, or click **Fetch more**. A result
+with other columns starts with automatic widths. A reload of the page removes the widths.
+
 ## Select and copy cells
 
 Click a cell to select it. To select a rectangle of cells, Shift+click the opposite corner, or drag
