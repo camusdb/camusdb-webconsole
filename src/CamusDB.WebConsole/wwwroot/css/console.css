@@ -1849,6 +1849,28 @@ html, body {
     font-weight: 400;
 }
 
+/* The key icon of a primary key column, and the link icon of a foreign key column. */
+.col-key {
+    display: inline-block;
+    margin-right: 4px;
+    vertical-align: -2px;
+    line-height: 0;
+}
+
+.col-key .mud-icon-root {
+    width: 14px;
+    height: 14px;
+    font-size: 14px;
+}
+
+.col-key-primary {
+    color: var(--camus-warn);
+}
+
+.col-key-foreign {
+    color: var(--camus-accent);
+}
+
 /* The handle on the right edge of a result column. grid.js drags it. */
 .col-resize {
     position: absolute;
@@ -2199,6 +2221,43 @@ select.cell-editor option {
     text-overflow: ellipsis;
     vertical-align: top;
 }
+
+/* A value of an enum column: a column with a CHECK that lists its strings. EnumBadge.cs picks the class.
+   The badge is not higher than a line of text, because each row of the virtualized table must have the
+   same height. */
+.enum-badge {
+    --tone: var(--camus-muted);
+    display: inline-block;
+    max-width: 100%;
+    padding: 0 8px;
+    border-radius: 999px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, transparent);
+    background: color-mix(in srgb, var(--tone) 14%, transparent);
+    color: var(--tone);
+    font-size: 0.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: top;
+}
+
+.enum-badge::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--tone);
+    vertical-align: 1px;
+}
+
+.enum-good { --tone: var(--camus-green); }
+.enum-waiting { --tone: var(--camus-warn); }
+.enum-bad { --tone: var(--camus-danger); }
+.enum-0 { --tone: var(--camus-accent); }
+.enum-1 { --tone: var(--camus-kind-join); }
+.enum-2 { --tone: var(--camus-kind-aggregate); }
+.enum-3 { --tone: var(--camus-kind-sort); }
 
 /* The JSON dialog (EditJsonDialog.razor). The body has a fixed height, so that the dialog does not jump
    between the Tree view and the Code view. */

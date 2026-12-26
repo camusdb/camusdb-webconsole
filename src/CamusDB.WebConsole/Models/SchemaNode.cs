@@ -201,6 +201,19 @@ public sealed class ForeignKeySchemaInfo
 }
 
 /// <summary>
+/// The constraints that only SHOW CREATE TABLE gives. <c>AllowedValues</c> holds the strings that a
+/// CHECK allows for a column, by column name and in the order of the CHECK. CamusDB has no ENUM type,
+/// so <c>CHECK (status IN ('paid', 'pending'))</c> is how a table declares an enum.
+/// </summary>
+public sealed class TableConstraintInfo
+{
+    public IReadOnlyList<ForeignKeySchemaInfo> ForeignKeys { get; init; } = [];
+
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> AllowedValues { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>
 /// A foreign key as the console builds it. An empty <c>ReferencedColumns</c> references the parent's
 /// primary key; a null <c>Name</c> lets the server pick <c>{table}_{column}_fkey</c>.
 /// </summary>

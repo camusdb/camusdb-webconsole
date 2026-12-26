@@ -267,7 +267,7 @@
                                                         </ChildContent>
                                                     </MudMenu>
                                                 }
-                                                @foreach (ForeignKeySchemaInfo fk in table.ForeignKeys)
+                                                @foreach (ForeignKeySchemaInfo fk in table.Constraints.ForeignKeys)
                                                 {
                                                     <MudMenu ActivationEvent="MudBlazor.MouseEvent.RightClick"
                                                              PositionAtCursor="true"
@@ -650,7 +650,7 @@
             await UseDatabaseAsync(db, notify: true);
             table.Columns = (await Schema.ListColumnsAsync(table.Name)).ToList();
             table.Indexes = (await Schema.ListIndexesAsync(table.Name)).ToList();
-            table.ForeignKeys = await LoadForeignKeysAsync(table.Name);
+            table.Constraints = await LoadConstraintsAsync(table.Name);
             table.Triggers = await LoadTriggersAsync(table.Name);
             table.Loaded = true;
         }
@@ -731,18 +731,18 @@
     }
 
     /// <summary>
-    /// Foreign keys are secondary to the columns and indexes: a server older than foreign keys
+    /// Constraints are secondary to the columns and indexes: a server older than foreign keys
     /// renders none, and SHOW CREATE TABLE can fail where SHOW COLUMNS did not.
     /// </summary>
-    private async Task<List<ForeignKeySchemaInfo>> LoadForeignKeysAsync(string table)
+    private async Task<TableConstraintInfo> LoadConstraintsAsync(string table)
     {
         try
         {
-            return (await Schema.ListForeignKeysAsync(table)).ToList();
+            return await Schema.GetTableConstraintsAsync(table);
         }
         catch
         {
-            return [];
+            return new TableConstraintInfo();
         }
     }
 
@@ -986,6 +986,7 @@
                 Database = db.Name,
                 Table = table.Name,
                 Columns = table.Columns.ToList(),
+                Constraints = table.Constraints,
             };
 
             await OnOpenTableData.InvokeAsync(context);
@@ -1669,7 +1670,7 @@
         public bool Loading { get; set; }
         public List<ColumnSchemaInfo> Columns { get; set; } = [];
         public List<IndexSchemaInfo> Indexes { get; set; } = [];
-        public List<ForeignKeySchemaInfo> ForeignKeys { get; set; } = [];
+        public TableConstraintInfo Constraints { get; set; } = new();
         public List<TriggerSchemaInfo> Triggers { get; set; } = [];
     }
 }

@@ -4,8 +4,8 @@ using CamusDB.WebConsole.Models;
 namespace CamusDB.WebConsole.Services;
 
 /// <summary>
-/// Pulls the table and per-column COMMENT clauses, and the FOREIGN KEY constraints, out of what SHOW
-/// CREATE TABLE emits.
+/// Pulls the table and per-column COMMENT clauses, the FOREIGN KEY constraints, and the values that a
+/// CHECK allows for a column, out of what SHOW CREATE TABLE emits.
 ///
 /// <para>This exists because comments have no other read surface: the COMMENT ON spec explicitly
 /// declined to add a column to SHOW COLUMNS, and there is no information_schema. The input is the
@@ -18,6 +18,10 @@ namespace CamusDB.WebConsole.Services;
 /// renders each public constraint as a table constraint,
 /// <c>CONSTRAINT `n` FOREIGN KEY (`a`) REFERENCES `p` (`b`) [ON DELETE x] [ON UPDATE y]</c>, with
 /// every name backticked and the referenced column list always present.</para>
+///
+/// <para>The server renders each check as <c>CONSTRAINT `n` CHECK (condition)</c>. In the condition, a
+/// column has backticks only when its name is a keyword, and each operand of AND and OR that is not a
+/// plain value has parentheses.</para>
 /// </summary>
 public static class ShowCreateTableParser
 {
@@ -82,6 +86,32 @@ public static class ShowCreateTableParser
         }
 
         return foreignKeys;
+    }
+
+    /// <summary>
+    /// The strings that a CHECK allows for a column, by column name: the enum of a table. Only a
+    /// condition that is a list of strings for one column counts, in one of the forms
+    /// <c>s IN ('a', 'b')</c> and <c>(s = 'a') OR (s = 'b')</c>, also with <c>(s IS NULL) OR</c>.
+    /// </summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> ParseAllowedValues(string? createTableSql)
+    {
+        Dictionary<string, IReadOnlyList<string>> allowed = new(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(createTableSql))
+            return allowed;
+
+        int i = 0;
+        foreach (List<Token> item in SplitItems(Tokenize(createTableSql), ref i))
+        {
+            if (!IsWord(item, 0, "CONSTRAINT") || !IsWord(item, 2, "CHECK"))
+                continue;
+
+            string? column = null;
+            List<string> values = [];
+            if (TryReadAllowedValues(item[3..], ref column, values) && column is not null && values.Count > 0)
+                allowed.TryAdd(column, values.Distinct(StringComparer.Ordinal).ToList());
+        }
+
+        return allowed;
     }
 
     /// <summary>
@@ -193,6 +223,61 @@ public static class ShowCreateTableParser
     }
 
     /// <summary>
+    /// Adds the strings that <paramref name="condition"/> allows to <paramref name="values"/>. False
+    /// when the condition is about something else, or about a second column. A NULL in the list also
+    /// gives false: the check is then never false, so it allows every value.
+    /// </summary>
+    private static bool TryReadAllowedValues(List<Token> condition, ref string? column, List<string> values)
+    {
+        // Both parentheses of a pair have the same depth, so the first ")" of that depth closes the first "(".
+        while (condition.Count > 2
+            && IsSymbol(condition, 0, "(")
+            && condition.FindIndex(t => t.Kind == TokenKind.Symbol && t.Text == ")" && t.Depth == condition[0].Depth) == condition.Count - 1)
+            condition = condition[1..^1];
+
+        if (condition.Count < 3)
+            return false;
+
+        int or = condition.FindIndex(t => t.Depth == condition[0].Depth
+            && t.Kind == TokenKind.Word
+            && t.Text.Equals("OR", StringComparison.OrdinalIgnoreCase));
+        if (or >= 0)
+            return TryReadAllowedValues(condition[..or], ref column, values)
+                && TryReadAllowedValues(condition[(or + 1)..], ref column, values);
+
+        if (condition[0].Kind is not (TokenKind.Identifier or TokenKind.Word))
+            return false;
+
+        column ??= condition[0].Text;
+        if (!string.Equals(column, condition[0].Text, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (condition.Count == 3 && IsWord(condition, 1, "IS") && IsWord(condition, 2, "NULL"))
+            return true;
+
+        if (condition.Count == 3 && IsSymbol(condition, 1, "=") && condition[2].Kind == TokenKind.Literal)
+        {
+            values.Add(condition[2].Text);
+            return true;
+        }
+
+        if (!IsWord(condition, 1, "IN") || !IsSymbol(condition, 2, "(") || !IsSymbol(condition, condition.Count - 1, ")"))
+            return false;
+
+        // Literals at the even positions, commas between them.
+        List<Token> list = condition[3..^1];
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (i % 2 == 0 ? list[i].Kind != TokenKind.Literal : !IsSymbol(list, i, ","))
+                return false;
+            if (i % 2 == 0)
+                values.Add(list[i].Text);
+        }
+
+        return list.Count % 2 == 1;
+    }
+
+    /// <summary>
     /// Reads <c>(`a`, `b`)</c> at <paramref name="i"/>, or nothing when no parenthesis opens there.
     /// </summary>
     private static List<string> ReadNameList(List<Token> item, ref int i)
@@ -222,6 +307,9 @@ public static class ShowCreateTableParser
         i < item.Count
         && item[i].Kind == TokenKind.Word
         && item[i].Text.Equals(word, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSymbol(List<Token> item, int i, string symbol) =>
+        i < item.Count && item[i].Kind == TokenKind.Symbol && item[i].Text == symbol;
 
     private static void CollectColumnComment(List<Token> item, Dictionary<string, string> into)
     {

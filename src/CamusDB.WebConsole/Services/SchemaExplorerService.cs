@@ -219,15 +219,20 @@ public sealed class SchemaExplorerService(CamusSessionService session)
     }
 
     /// <summary>
-    /// The foreign keys this table declares, recovered from SHOW CREATE TABLE. The server renders a
-    /// constraint only once it is Public, so one that ADD CONSTRAINT is still validating is absent.
+    /// The foreign keys this table declares and the values its CHECKs allow, recovered from SHOW CREATE
+    /// TABLE. The server renders a foreign key only once it is Public, so one that ADD CONSTRAINT is
+    /// still validating is absent.
     /// </summary>
-    public async Task<IReadOnlyList<ForeignKeySchemaInfo>> ListForeignKeysAsync(
+    public async Task<TableConstraintInfo> GetTableConstraintsAsync(
         string table,
         CancellationToken cancellationToken = default)
     {
         string? ddl = await ShowCreateTableAsync(table, cancellationToken).ConfigureAwait(false);
-        return ShowCreateTableParser.ParseForeignKeys(ddl);
+        return new TableConstraintInfo
+        {
+            ForeignKeys = ShowCreateTableParser.ParseForeignKeys(ddl),
+            AllowedValues = ShowCreateTableParser.ParseAllowedValues(ddl),
+        };
     }
 
     public async Task<IReadOnlyList<IndexSchemaInfo>> ListIndexesAsync(

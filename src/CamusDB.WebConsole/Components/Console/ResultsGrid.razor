@@ -203,6 +203,17 @@ else
                                 aria-sort="@(direction switch { "asc" => "ascending", "desc" => "descending", _ => "none" })"
                                 @onclick="() => OnHeaderClickAsync(index)">
                                 <span class="col-name">
+                                    @if (LookAt(index) is { } info)
+                                    {
+                                        @if (info.IsPrimaryKey)
+                                        {
+                                            <span class="col-key col-key-primary" role="img" title="Primary key" aria-label="Primary key"><MudIcon Icon="@Icons.Material.Filled.Key" /></span>
+                                        }
+                                        @if (info.ForeignKeyHint is { } hint)
+                                        {
+                                            <span class="col-key col-key-foreign" role="img" title="@hint" aria-label="@hint"><MudIcon Icon="@Icons.Material.Filled.Link" /></span>
+                                        }
+                                    }
                                     @col.Name
                                     @if (direction is not null)
                                     {
@@ -276,6 +287,10 @@ else
                                 {
                                     @* A document can be long. The cell shows its start, and the tooltip shows all of it. *@
                                     <td class="@("cell-json" + selected + saved)" data-c="@i"><span class="cell-json-text" title="@document.Text">@document.Text</span></td>
+                                }
+                                else if (value is string text && LookAt(i)?.EnumClasses?.GetValueOrDefault(text) is { } enumClass)
+                                {
+                                    <td class="@(selected + saved)" data-c="@i"><span class="enum-badge @enumClass">@text</span></td>
                                 }
                                 else
                                 {
@@ -485,6 +500,15 @@ else
 
     /// <summary>The column schema of each result column, or null when the table has no column of that name.</summary>
     private ColumnSchemaInfo?[] _columnSchemas = [];
+
+    /// <summary>
+    /// What the table's constraints add to the look of a column: the icons of its header, and the badge
+    /// class of each value of an enum.
+    /// </summary>
+    private sealed record ColumnLook(bool IsPrimaryKey, string? ForeignKeyHint, IReadOnlyDictionary<string, string>? EnumClasses);
+
+    /// <summary>The look of each result column of a data tab. Empty for every other result.</summary>
+    private ColumnLook?[] _columnLooks = [];
     private (QueryResultModel? Result, TableDataContext? Table) _schemaSource;
 
     /// <summary>The cells that a save changed since the query ran. The row arrays compare by reference.</summary>
@@ -585,7 +609,26 @@ else
                 : Result.Columns
                     .Select(c => TableContext.Columns.FirstOrDefault(s => string.Equals(s.Name, c.Name, StringComparison.OrdinalIgnoreCase)))
                     .ToArray();
+            _columnLooks = Array.ConvertAll(_columnSchemas, LookOf);
         }
+    }
+
+    private ColumnLook? LookAt(int index) => index < _columnLooks.Length ? _columnLooks[index] : null;
+
+    private ColumnLook? LookOf(ColumnSchemaInfo? column)
+    {
+        if (column is null || TableContext is not { Constraints: { } constraints })
+            return null;
+
+        // A column can be in more than one foreign key. The tooltip then has a line for each.
+        string hint = string.Join("\n", constraints.ForeignKeys
+            .Where(fk => fk.Columns.Contains(column.Name, StringComparer.OrdinalIgnoreCase))
+            .Select(fk => $"Foreign key ({string.Join(", ", fk.Columns)}) → {fk.ReferencedTable} ({string.Join(", ", fk.ReferencedColumns)})"));
+
+        return new ColumnLook(
+            column.IsPrimaryKey,
+            hint.Length == 0 ? null : hint,
+            constraints.AllowedValues.TryGetValue(column.Name, out IReadOnlyList<string>? values) ? EnumBadge.Classes(values) : null);
     }
 
     protected override bool ShouldRender()

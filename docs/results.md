@@ -13,6 +13,31 @@ For `JSONB`, a JSON `null` document shows `null`, and SQL `NULL` shows `NULL`.
 
 `INSERT … RETURNING` shows the returned rows and the count of inserted rows.
 
+### Keys and enums in a data tab
+
+A data tab (*Edit/View Data*) knows the table of its rows, so its grid also shows the constraints:
+
+- A key icon in the header marks each column of the primary key.
+- A link icon marks each column of a foreign key. Hover it to see the parent table and its columns.
+- A value of an enum column is a colored badge.
+
+CamusDB has no `ENUM` type. An enum column is a column with a `CHECK` that lists its strings:
+
+```sql
+status STRING NOT NULL CHECK (status IN ('paid', 'pending', 'failed'))
+```
+
+The console also reads `status = 'paid' OR status = 'pending'`, and a list with `status IS NULL OR` in
+front. It does not read a check that has other conditions, and it does not make badges from numbers.
+
+A common status word has the color of its meaning: green (`paid`, `active`), amber (`pending`,
+`in_progress`) or red (`failed`, `cancelled`). Each other value gets a color by its position in the
+`CHECK`. A copy and an export write the text only.
+
+A query tab shows no icons and no badges, because the server does not tell which table a result column
+comes from. The console reads the constraints when the schema tree loads the table. After another
+client changes them, refresh the schema tree and open the data tab again.
+
 A `WITH` clause in front of a statement does not change how the console runs it. The statement after
 the clause decides. So `WITH s AS (…) UPDATE …` shows the count of changed rows, and
 `WITH s AS (…) DELETE … RETURNING …` shows the returned rows.

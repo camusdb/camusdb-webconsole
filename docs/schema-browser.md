@@ -8,7 +8,7 @@ The sidebar shows the databases, and the tables, sequences and functions of each
 | Tables | `SHOW TABLES` |
 | Columns | `SHOW COLUMNS FROM` |
 | Indexes | `SHOW INDEXES FROM` |
-| Foreign keys | `SHOW CREATE TABLE`, because no other statement lists them |
+| Foreign keys, and the enum values of a [data tab](results.md#keys-and-enums-in-a-data-tab) | `SHOW CREATE TABLE`, because no other statement lists them |
 | Sequences | `SHOW SEQUENCES`. They come after the tables |
 | Functions | `SHOW FUNCTIONS`. They come after the sequences |
 | Triggers | `SHOW TRIGGERS ON`. They come after the foreign keys of their table |
