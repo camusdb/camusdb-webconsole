@@ -441,6 +441,10 @@
     private string _filter = "";
     private bool _loading;
     private bool _wasConnected;
+
+    // The server that the tree shows, and a request to load again after the load in progress.
+    private string _server = "";
+    private bool _refreshAgain;
     private string? _error;
     private int _drawerWidth = DefaultDrawerWidth;
     private bool _splitting;
@@ -467,6 +471,7 @@
         Session.Changed += OnSessionChanged;
         SchemaChanges.Changed += OnSchemaChanged;
         _wasConnected = Session.IsConnected;
+        _server = Session.Endpoint;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -502,7 +507,16 @@
         await InvokeAsync(async () =>
         {
             bool connected = Session.IsConnected;
-            if (connected && !_wasConnected)
+            bool sameServer = string.Equals(_server, Session.Endpoint, StringComparison.OrdinalIgnoreCase);
+            bool load = connected && (!_wasConnected || !sameServer);
+
+            // Before the load, which can take long: a second event must not start it again.
+            _wasConnected = connected;
+            _server = Session.Endpoint;
+
+            if (load && _loading)
+                _refreshAgain = true;
+            else if (load)
                 await RefreshAsync();
             else if (!connected)
             {
@@ -514,8 +528,6 @@
             {
                 StateHasChanged();
             }
-
-            _wasConnected = connected;
 
             if (connected && !string.IsNullOrWhiteSpace(Session.Database))
                 await Prefs.SetDatabaseAsync(Session.Database);
@@ -530,6 +542,11 @@
         _loading = true;
         _error = null;
         StateHasChanged();
+
+        // The session can move to another server during the load. What this load read, or the error of
+        // its closed connection, then says nothing about the server on the screen.
+        string server = Session.Endpoint;
+        bool Moved() => _refreshAgain || !string.Equals(server, Session.Endpoint, StringComparison.OrdinalIgnoreCase);
 
         try
         {
@@ -550,18 +567,31 @@
                 focusDb.Expanded = true;
             }
 
-            _databases.Clear();
-            _databases.AddRange(next);
+            if (!Moved())
+            {
+                _databases.Clear();
+                _databases.AddRange(next);
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!Moved())
         {
             _error = ex.Message;
             Snackbar.Add($"Schema refresh failed: {ex.Message}", Severity.Error);
+        }
+        catch
+        {
+            // The session moved. Its new connection loads the tree.
         }
         finally
         {
             _loading = false;
             StateHasChanged();
+        }
+
+        if (_refreshAgain)
+        {
+            _refreshAgain = false;
+            await RefreshAsync();
         }
     }
 
@@ -978,12 +1008,13 @@
         try
         {
             await UseDatabaseAsync(db, notify: true);
+            string database = Session.ConnectionDatabase;
             if (!table.Loaded)
                 await LoadTableDetailsAsync(db, table);
 
             var context = new TableDataContext
             {
-                Database = db.Name,
+                Database = database,
                 Table = table.Name,
                 Columns = table.Columns.ToList(),
                 Constraints = table.Constraints,
@@ -1340,6 +1371,8 @@
                 (n, deadline) => SqlBuilder.BuildRenameDatabaseWithAlias(db.Name, n, deadline));
             if (newName is null)
                 return;
+
+            SchemaChanges.NotifyDatabaseRenamed(db.Name, newName);
 
             // The session moves to the new name. An edition belongs to the database, not to its name,
             // so it stays.

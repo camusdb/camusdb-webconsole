@@ -41,6 +41,7 @@ The console opens at [http://localhost:8080](http://localhost:8080).
 | --- | --- |
 | [Install and run](docs/install.md) | The .NET tool, the Docker image, a build from source |
 | [Configuration](docs/configuration.md) | Settings, environment variables, the state that the browser keeps |
+| [Saved connections](docs/connections.md) | Keep named connections and move between servers |
 | [Authentication](docs/authentication.md) | Sign-in with a password or a token, users and grants, error codes |
 | [Vendor launch](docs/vendor-launch.md) | Embed the console in another product under its own name |
 | [SQL editor](docs/sql-editor.md) | Run statements and scripts, transactions, completion, query history |
@@ -60,6 +61,7 @@ The console opens at [http://localhost:8080](http://localhost:8080).
 | Loopback | The address `127.0.0.1` (`localhost`). Only the same machine can connect to it |
 | Circuit | One browser tab's live connection to the console server. The console is a [Blazor Interactive Server](https://learn.microsoft.com/aspnet/core/blazor/) app, so the UI state of each tab lives on the server |
 | **Configure** | The dialog in the app bar that changes the endpoint, the database, the protocol and the sign-in |
+| **Connections** | The dialog in the app bar that lists the [saved connections](docs/connections.md) |
 
 The console uses the [`CamusDB.Client`](https://www.nuget.org/packages/CamusDB.Client) driver (an
 ADO.NET provider) and the [MudBlazor](https://mudblazor.com/) component library.

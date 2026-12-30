@@ -1,8 +1,10 @@
 ﻿@page "/"
 @inject CamusSessionService Session
 @inject ConsolePreferencesService Prefs
+@inject SavedConnectionsService Connections
 @inject ConsoleBranding Branding
 @inject IDialogService DialogService
+@inject ISnackbar Snackbar
 
 <PageTitle>@Branding.PageTitle()</PageTitle>
 
@@ -44,9 +46,15 @@
             // Continue with appsettings defaults.
         }
 
+        SavedConnection? restored = await FindRestorableAsync();
+
         try
         {
-            await Session.ConnectAsync();
+            if (restored is null)
+                await Session.ConnectAsync();
+            else
+                await Connections.ConnectWithoutSecretAsync(restored);
+
             await Prefs.SetDatabaseAsync(Session.Database);
         }
         catch
@@ -57,11 +65,50 @@
         // An auth-enabled server rejects the unauthenticated autoconnect: ask for credentials rather
         // than leaving the console looking simply unreachable.
         if (Session.RequiresAuthentication)
-            await OpenConfigureAsync();
+            await OpenConfigureAsync(restored);
     }
 
-    private async Task OpenConfigureAsync()
+    /// <summary>
+    /// The saved connection that this browser tab was on before a reload, or null. A vendor launch and a
+    /// locked endpoint choose the server themselves.
+    /// </summary>
+    private async Task<SavedConnection?> FindRestorableAsync()
     {
+        if (Session.IsVendorSession || Session.EndpointLocked)
+            return null;
+
+        SavedConnection? saved = null;
+        try
+        {
+            saved = await Connections.TakeRestorableAsync();
+            if (saved is not null)
+                Session.CheckTarget(saved.Endpoint, saved.Database, saved.Protocol, saved.BackupEndpoint);
+
+            return saved;
+        }
+        catch (ArgumentException ex)
+        {
+            // The allowlist of the console can have changed. The configured server opens instead, and
+            // the user must know that it is another one.
+            Snackbar.Add($"The saved connection '{saved?.Name}' cannot open here: {ex.Message}", Severity.Warning);
+            return null;
+        }
+        catch
+        {
+            // Storage unavailable; open the configured server.
+            return null;
+        }
+    }
+
+    /// <param name="signIn">The saved connection to ask the credentials of, or null for the connection of the session.</param>
+    private async Task OpenConfigureAsync(SavedConnection? signIn)
+    {
+        var parameters = new DialogParameters<ConfigureDialog>
+        {
+            { x => x.Connection, signIn },
+            { x => x.Mode, signIn is null ? ConnectionFormMode.Configure : ConnectionFormMode.SignIn },
+        };
+
         var options = new DialogOptions
         {
             CloseOnEscapeKey = true,
@@ -69,7 +116,7 @@
             FullWidth = true,
         };
 
-        IDialogReference dialog = await DialogService.ShowAsync<ConfigureDialog>("Configure connection", options);
+        IDialogReference dialog = await DialogService.ShowAsync<ConfigureDialog>("Configure connection", parameters, options);
         await dialog.Result;
     }
 

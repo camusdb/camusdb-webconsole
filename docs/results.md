@@ -50,7 +50,8 @@ A `SELECT` without its own `LIMIT` or `OFFSET` gets one page of `MaxRows` rows (
 
 - The console adds `LIMIT MaxRows + 1` to the statement. The extra row only tells that more rows exist.
 - **Fetch more** in the results toolbar gets the next page with `OFFSET`, and adds its rows to the
-  grid.
+  grid. It works only while the console is on the database that the first page came from. On another
+  database, a bar above the grid tells you so and has a button to go back.
 - Without an `ORDER BY`, the server does not promise the same row order on each page.
 - One result holds at most 100,000 rows. At that limit, **Fetch more** stops, and the grid tells you
   to narrow the query with `WHERE`, or with `LIMIT` and `OFFSET`.

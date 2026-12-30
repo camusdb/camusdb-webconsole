@@ -124,6 +124,10 @@
     [CascadingParameter]
     private IMudDialogInstance MudDialog { get; set; } = null!;
 
+    /// <summary>The database of the row. See <see cref="TableDataContext.Database"/>.</summary>
+    [Parameter, EditorRequired]
+    public string Database { get; set; } = "";
+
     [Parameter]
     public string Table { get; set; } = "";
 
@@ -272,7 +276,7 @@
         _busy = true;
         try
         {
-            QueryResultModel result = await Queries.ExecuteAsync(sql);
+            QueryResultModel result = await Queries.ExecuteInAsync(Database, sql);
             if (!result.Success)
             {
                 _error = result.ErrorMessage ?? "Update failed.";

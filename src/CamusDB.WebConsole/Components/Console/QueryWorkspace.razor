@@ -161,8 +161,22 @@
                 </div>
             }
             <ExecutionStatusBar Result="ActiveTab?.LastResult" />
+            @if (ActiveTab is { } shownTab && OtherDatabaseOf(shownTab) is { } rowsDatabase)
+            {
+                <div class="database-notice" role="status">
+                    <MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" />
+                    <span>
+                        These rows are from database '@rowsDatabase', and the console is on '@Session.ConnectionDatabase' now.
+                        @(shownTab.DataContext is null ? "Fetch more" : "Changes, filters and sorts") work only on '@rowsDatabase'.
+                    </span>
+                    <button type="button" class="results-toolbar-btn" @onclick="() => ReturnToDatabaseAsync(rowsDatabase)">
+                        Switch to @rowsDatabase
+                    </button>
+                </div>
+            }
             <ResultsGrid Result="ActiveTab?.LastResult"
                          TableContext="ActiveTab?.DataContext"
+                         OtherDatabase="ActiveTab?.DataContext is { } shownTable && !Session.IsOnDatabase(shownTable.Database)"
                          Busy="_running"
                          ServerFilter="@ActiveTab?.DataWhere"
                          ServerOrderBy="@ActiveTab?.DataOrderBy"
@@ -188,6 +202,9 @@
     private int _tabSeq = 1;
     private bool _hydrated;
     private bool _hasSelection;
+
+    // The server that the results of the tabs come from.
+    private string _server = "";
     private DotNetObjectReference<SchemaCompletionSource>? _completionRef;
 
     private QueryTab? ActiveTab => _tabs.FirstOrDefault(t => t.Id == _activeId);
@@ -196,6 +213,8 @@
     {
         Session.Changed += OnSessionChanged;
         Session.TransactionChanged += OnSessionChanged;
+        SchemaChanges.DatabaseRenamed += OnDatabaseRenamed;
+        _server = Session.Endpoint;
         _completionRef = DotNetObjectReference.Create(Completion);
     }
 
@@ -301,7 +320,114 @@
         await RunCoreAsync(RunMode.Data);
     }
 
-    private void OnSessionChanged() => InvokeAsync(StateHasChanged);
+    private void OnSessionChanged()
+    {
+        if (!string.Equals(_server, Session.Endpoint, StringComparison.OrdinalIgnoreCase))
+        {
+            _server = Session.Endpoint;
+
+            // Here and not in the callback below: the session raises this event before it opens the new
+            // connection, so the next statement of a running script cannot reach the new server.
+            try
+            {
+                _cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The run ended at this moment.
+            }
+
+            InvokeAsync(ForgetServerResults);
+        }
+
+        InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>
+    /// Empties the results of each tab after a move to another server. The grid of a data tab changes
+    /// rows by table name and primary key, and "Fetch more" runs the query again for the next page.
+    /// Both would go to the new server, with the rows of the old one on the screen.
+    /// </summary>
+    private void ForgetServerResults()
+    {
+        foreach (QueryTab tab in _tabs)
+        {
+            if (tab.DataContext is not null)
+            {
+                tab.LeaveDataMode();
+                tab.Title = TruncateTitle(tab.Sql);
+            }
+
+            tab.ClearResults();
+        }
+    }
+
+    /// <summary>
+    /// The database of the rows that <paramref name="tab"/> shows, when the session is on another one and
+    /// the grid still has work to do on them: to change them, or to load more. Null in each other case. A
+    /// complete result of a query tab is only a picture, so it does not matter where the session is.
+    /// </summary>
+    private string? OtherDatabaseOf(QueryTab tab)
+    {
+        string? database = tab.DataContext is { } table ? table.Database
+            : tab.LastRun is { Result.HasMore: true } run ? run.Database
+            : null;
+
+        return database is null || Session.IsOnDatabase(database) ? null : database;
+    }
+
+    /// <summary>
+    /// True when the session is on the database of the data tab. When it is not, a message says so, and
+    /// the caller must not run the tab's query: the grid would show rows of the table with the same name
+    /// in another database, with the columns and the keys of this one.
+    /// </summary>
+    private bool RequireDatabaseOf(TableDataContext table)
+    {
+        if (Session.IsOnDatabase(table.Database))
+            return true;
+
+        Snackbar.Add(Queries.OtherDatabaseMessage(table.Database), Severity.Warning);
+        return false;
+    }
+
+    private async Task ReturnToDatabaseAsync(string database)
+    {
+        try
+        {
+            // ChangeDatabaseAsync keeps the edition when only the plain name of the session database
+            // comes in, so a move between two editions has its own call.
+            if (CamusSessionService.TrySplitDatabaseName(database, out string name, out string? edition)
+                && string.Equals(name, Session.Database, StringComparison.OrdinalIgnoreCase))
+                await Session.ChangeEditionAsync(edition);
+            else
+                await Session.ChangeDatabaseAsync(database);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    /// <summary>The rows of the open tabs are still those of the database that has a new name.</summary>
+    private void OnDatabaseRenamed(string oldName, string newName) => InvokeAsync(() =>
+    {
+        foreach (QueryTab tab in _tabs)
+        {
+            if (tab.DataContext is { } table)
+                table.Database = Renamed(table.Database);
+
+            for (int i = 0; i < tab.Results.Count; i++)
+                tab.Results[i] = tab.Results[i] with { Database = Renamed(tab.Results[i].Database) };
+        }
+
+        StateHasChanged();
+
+        string Renamed(string database) =>
+            CamusSessionService.TrySplitDatabaseName(database, out string name, out string? edition)
+            && string.Equals(name, oldName, StringComparison.OrdinalIgnoreCase)
+                ? edition is null ? newName : $"{newName}@{edition}"
+                : database;
+    });
 
     private string TransactionTooltip() =>
         Session.UnresolvedFinalize is { } unresolved
@@ -484,7 +610,8 @@
         }
 
         QueryTab tab = ActiveTab;
-        if (mode == RunMode.Data && (tab.DataContext is null || string.IsNullOrEmpty(tab.DataSql)))
+        if (mode == RunMode.Data
+            && (tab.DataContext is null || string.IsNullOrEmpty(tab.DataSql) || !RequireDatabaseOf(tab.DataContext)))
             return;
 
         // A programmatic run has just written the tab's SQL, and the editor can still show the old text
@@ -531,10 +658,12 @@
 
         // The grid edits and deletes rows of the data tab's table, by the primary key values of the
         // result. That is correct only for the result of the data tab's own query. Other SQL can return
-        // rows of another table with the same column names, so the tab becomes a plain query tab.
+        // rows of another table with the same column names, so the tab becomes a plain query tab. So does
+        // the data tab's own query on another database.
         // The query has a line break before WHERE and ORDER BY, and the editor can keep CRLF line ends.
         if (mode != RunMode.Data && tab.DataContext is not null
-            && !(statements.Count == 1
+            && !(Session.IsOnDatabase(tab.DataContext.Database)
+                && statements.Count == 1
                 && string.Equals(statements[0].ReplaceLineEndings("\n"), tab.DataSql, StringComparison.Ordinal)))
         {
             tab.LeaveDataMode();
@@ -556,6 +685,7 @@
         // The schema tree loads again once, after the whole run, not after each statement of a script.
         bool databaseListChanged = false;
         HashSet<string> changedDatabases = new(StringComparer.OrdinalIgnoreCase);
+        string server = _server;
 
         try
         {
@@ -572,11 +702,20 @@
                 string database = Session.Database;
                 string historyDatabase = Session.ConnectionDatabase;
                 QueryResultModel result = await Queries.ExecutePagedAsync(sql, token);
-
-                tab.Results.Add(new StatementRun(sql, result));
-                tab.ActiveResult = tab.Results.Count - 1;
-
                 await History.AddAsync(sql, historyDatabase, result);
+
+                if (!string.Equals(server, _server, StringComparison.Ordinal))
+                {
+                    int notRun = statements.Count - i - 1;
+                    Snackbar.Add(
+                        "The console moved to another server, so the run stopped."
+                        + (notRun > 0 ? $" {notRun} statement{(notRun == 1 ? " was" : "s were")} not run." : ""),
+                        Severity.Warning);
+                    break;
+                }
+
+                tab.Results.Add(new StatementRun(sql, result, historyDatabase));
+                tab.ActiveResult = tab.Results.Count - 1;
 
                 SchemaEffect effect = result.Success ? SqlScript.SchemaEffectOf(sql) : SchemaEffect.None;
                 if (effect != SchemaEffect.None)
@@ -680,7 +819,7 @@
 
         try
         {
-            QueryResultModel more = await Queries.FetchMoreAsync(run.Result, _cts.Token);
+            QueryResultModel more = await Queries.FetchMoreAsync(run.Result, run.Database, _cts.Token);
             if (!more.Success)
             {
                 Snackbar.Add(more.ErrorMessage ?? "Could not get the next rows.", Severity.Error);
@@ -703,7 +842,7 @@
     private async Task ApplyDataFilterAsync(string where)
     {
         QueryTab? tab = ActiveTab;
-        if (tab?.DataContext is null || _running)
+        if (tab?.DataContext is null || _running || !RequireDatabaseOf(tab.DataContext))
             return;
 
         string? condition = string.IsNullOrWhiteSpace(where) ? null : where.Trim();
@@ -723,7 +862,7 @@
     private async Task ApplyDataSortAsync(GridSort sort)
     {
         QueryTab? tab = ActiveTab;
-        if (tab?.DataContext is null || _running)
+        if (tab?.DataContext is null || _running || !RequireDatabaseOf(tab.DataContext))
             return;
 
         tab.DataOrderBy = sort.Column;
@@ -800,6 +939,7 @@
     {
         Session.Changed -= OnSessionChanged;
         Session.TransactionChanged -= OnSessionChanged;
+        SchemaChanges.DatabaseRenamed -= OnDatabaseRenamed;
         _cts?.Cancel();
         _cts?.Dispose();
         _completionRef?.Dispose();
@@ -826,8 +966,9 @@
         /// <summary>The statements of the last run that did not run, after a failure or a stop.</summary>
         public int SkippedStatements { get; set; }
 
-        public QueryResultModel? LastResult =>
-            ActiveResult < Results.Count ? Results[ActiveResult].Result : null;
+        public StatementRun? LastRun => ActiveResult < Results.Count ? Results[ActiveResult] : null;
+
+        public QueryResultModel? LastResult => LastRun?.Result;
 
         public TableDataContext? DataContext { get; set; }
 
@@ -863,5 +1004,6 @@
         }
     }
 
-    private sealed record StatementRun(string Sql, QueryResultModel Result);
+    /// <param name="Database">The <see cref="CamusSessionService.ConnectionDatabase"/> that the statement ran against.</param>
+    private sealed record StatementRun(string Sql, QueryResultModel Result, string Database);
 }

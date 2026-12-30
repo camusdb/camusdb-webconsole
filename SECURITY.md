@@ -140,6 +140,9 @@ internal admin ports. The dialog is open to any visitor. Two controls exist and 
 
 With neither set, any `http(s)` URL is accepted and the app logs a warning at startup.
 
+A [saved connection](docs/connections.md) comes from the visitor's browser, so it is only input. It goes
+through the same two controls as the dialog, when it is saved and each time it opens.
+
 A refused payload is told only that the endpoint is not accepted. It is not told which control
 refused it, and the two refusals are byte-identical: told apart, "this console is pinned" and "that
 host is not on the list" let a caller work through candidate host names and read the answer off the

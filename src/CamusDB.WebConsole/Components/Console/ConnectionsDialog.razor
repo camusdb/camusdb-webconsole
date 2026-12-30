@@ -1,0 +1,202 @@
+@inject SavedConnectionsService Connections
+@inject CamusSessionService Session
+@inject ConsolePreferencesService Prefs
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Connections</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="2" Class="mt-1">
+            @if (!_loaded)
+            {
+                <MudProgressLinear Indeterminate="true" />
+            }
+            else if (Connections.Entries.Count == 0)
+            {
+                <div class="connection-empty">
+                    No saved connections yet. Add one here, or select "Save this connection" in Configure.
+                </div>
+            }
+            else
+            {
+                <div class="connection-list" role="list" aria-label="Saved connections">
+                    @foreach (SavedConnection connection in Connections.Entries)
+                    {
+                        bool active = connection.Id == Connections.Active?.Id;
+                        <div class="connection-item @(active ? "active" : null)" role="listitem" @key="connection.Id">
+                            <div class="connection-info">
+                                <div class="connection-name">
+                                    <span class="connection-title" title="@connection.Name">@connection.Name</span>
+                                    @if (active)
+                                    {
+                                        <span class="connection-badge">@(Session.IsConnected ? "connected" : "selected")</span>
+                                    }
+                                </div>
+                                <div class="connection-meta" title="@Describe(connection)">@Describe(connection)</div>
+                            </div>
+                            <MudButton Variant="Variant.Outlined"
+                                       Size="Size.Small"
+                                       Class="connection-connect"
+                                       Disabled="_connectingId is not null"
+                                       OnClick="() => ConnectAsync(connection)">
+                                @(connection.Id == _connectingId ? "Connecting…" : "Connect")
+                            </MudButton>
+                            <MudIconButton Icon="@Icons.Material.Filled.Edit"
+                                           Size="Size.Small"
+                                           Disabled="_connectingId is not null"
+                                           aria-label="@($"Edit {connection.Name}")"
+                                           title="Edit"
+                                           OnClick="() => OpenFormAsync(connection, ConnectionFormMode.Edit)" />
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                           Size="Size.Small"
+                                           Disabled="_connectingId is not null"
+                                           aria-label="@($"Delete {connection.Name}")"
+                                           title="Delete"
+                                           OnClick="() => DeleteAsync(connection)" />
+                        </div>
+                    }
+                </div>
+            }
+            @if (Session.InTransaction)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">
+                    A transaction is open in database '@Session.TransactionDatabase'. Connect rolls it back.
+                </MudAlert>
+            }
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton StartIcon="@Icons.Material.Filled.Add"
+                   Disabled="!_loaded || _connectingId is not null"
+                   OnClick="() => OpenFormAsync(null, ConnectionFormMode.Edit)"
+                   Class="mr-auto new-connection-btn">
+            New connection
+        </MudButton>
+        <MudButton OnClick="Close" Disabled="_connectingId is not null">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    private bool _loaded;
+    private string? _connectingId;
+    private string? _error;
+
+    private static readonly DialogOptions FormOptions = new()
+    {
+        CloseOnEscapeKey = true,
+        MaxWidth = MaxWidth.Small,
+        FullWidth = true,
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await Connections.LoadAsync();
+            _loaded = true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private static string Describe(SavedConnection connection)
+    {
+        string identity = connection.UsesToken ? "access token" : connection.User ?? "no sign-in";
+        string protocol = connection.Protocol == "grpc" ? "gRPC" : "REST";
+
+        return string.Join(" · ", new[] { connection.Endpoint, connection.Database, protocol, identity }
+            .Where(part => part.Length > 0));
+    }
+
+    private async Task ConnectAsync(SavedConnection connection)
+    {
+        _error = null;
+
+        if (connection.NeedsSecret)
+        {
+            await OpenFormAsync(connection, ConnectionFormMode.SignIn);
+            return;
+        }
+
+        _connectingId = connection.Id;
+        try
+        {
+            await Connections.ConnectWithoutSecretAsync(connection);
+            await Prefs.SetDatabaseAsync(Session.Database);
+            Snackbar.Add($"Connected to {connection.Name}", Severity.Success);
+            MudDialog.Close(DialogResult.Ok(true));
+            return;
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _connectingId = null;
+        }
+
+        // The server asks for a sign-in that the saved connection does not mention.
+        if (Session.RequiresAuthentication)
+        {
+            _error = null;
+            await OpenFormAsync(connection, ConnectionFormMode.SignIn);
+        }
+    }
+
+    private async Task OpenFormAsync(SavedConnection? connection, ConnectionFormMode mode)
+    {
+        _error = null;
+
+        var parameters = new DialogParameters<ConfigureDialog>
+        {
+            { x => x.Connection, connection },
+            { x => x.Mode, mode },
+        };
+
+        IDialogReference dialog = await DialogService.ShowAsync<ConfigureDialog>("Connection", parameters, FormOptions);
+        DialogResult? result = await dialog.Result;
+
+        if (result is { Canceled: false, Data: true })
+            MudDialog.Close(DialogResult.Ok(true));
+    }
+
+    private async Task DeleteAsync(SavedConnection connection)
+    {
+        _error = null;
+
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.Message, $"Delete the saved connection '{connection.Name}'? The server and its data do not change." },
+            { x => x.ConfirmText, "Delete" },
+            { x => x.ConfirmColor, Color.Error },
+        };
+
+        IDialogReference dialog = await DialogService.ShowAsync<ConfirmDialog>("Delete connection", parameters, FormOptions);
+        if (await dialog.Result is not { Canceled: false })
+            return;
+
+        try
+        {
+            await Connections.DeleteAsync(connection.Id);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void Close() => MudDialog.Cancel();
+}

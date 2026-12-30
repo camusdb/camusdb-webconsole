@@ -61,6 +61,23 @@ public sealed class QueryExecutionService
         ExecuteCoreAsync(sql, paged: false, cancellationToken);
 
     /// <summary>
+    /// Runs a statement that is correct in one database only, such as the change of a row that the grid
+    /// loaded from it. When the session is on another database, the statement is refused and nothing
+    /// goes to the server. A caller cannot rely on <see cref="CamusSessionService.Changed"/> for this:
+    /// the schema tree also moves the session without the event, while it reads another database.
+    /// </summary>
+    /// <param name="database">The <see cref="CamusSessionService.ConnectionDatabase"/> that the rows came from.</param>
+    public Task<QueryResultModel> ExecuteInAsync(string database, string sql, CancellationToken cancellationToken = default) =>
+        _session.IsOnDatabase(database)
+            ? ExecuteAsync(sql, cancellationToken)
+            : Task.FromResult(QueryResultModel.Failure(OtherDatabaseMessage(database), null, TimeSpan.Zero));
+
+    /// <summary>Why rows of <paramref name="database"/> cannot change or load now.</summary>
+    public string OtherDatabaseMessage(string database) =>
+        $"These rows are from database '{database}', and the console is on '{_session.ConnectionDatabase}' now. "
+        + $"Switch to '{database}' first.";
+
+    /// <summary>
     /// Runs one statement for the results grid. A <c>SELECT</c> without its own <c>LIMIT</c> or
     /// <c>OFFSET</c> gets the first page only (<c>MaxRows</c> rows), and <see cref="FetchMoreAsync"/>
     /// gets the next pages. Each other statement runs as <see cref="ExecuteAsync"/> runs it.
@@ -74,9 +91,16 @@ public sealed class QueryExecutionService
     /// <c>ORDER BY</c> the server does not promise the same row order on each call, so a row can
     /// show twice or not at all. That is also true in other SQL clients.
     /// </summary>
-    public async Task<QueryResultModel> FetchMoreAsync(QueryResultModel previous, CancellationToken cancellationToken = default)
+    /// <param name="database">
+    /// The <see cref="CamusSessionService.ConnectionDatabase"/> of the first page. On another database the
+    /// next page would come from another table, so it is refused.
+    /// </param>
+    public async Task<QueryResultModel> FetchMoreAsync(QueryResultModel previous, string database, CancellationToken cancellationToken = default)
     {
         Stopwatch total = Stopwatch.StartNew();
+
+        if (!_session.IsOnDatabase(database))
+            return QueryResultModel.Failure(OtherDatabaseMessage(database), null, total.Elapsed);
 
         if (previous.PageSql is null || !previous.HasMore)
             return previous;

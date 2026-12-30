@@ -17,5 +17,25 @@ window.camusStorage = {
     } catch {
       return false;
     }
+  },
+
+  // sessionStorage: one browser tab, and it survives a reload.
+  getTabValue: function (key) {
+    try {
+      return sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+
+  setTabValue: function (key, value) {
+    try {
+      if (value == null)
+        sessionStorage.removeItem(key);
+      else
+        sessionStorage.setItem(key, value);
+    } catch {
+      // Storage is turned off; a reload then starts without the value.
+    }
   }
 };

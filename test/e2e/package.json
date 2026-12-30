@@ -7,6 +7,7 @@
     "test": "./run.sh",
     "test:circuit": "./run.sh circuit",
     "test:controls": "./run.sh controls",
+    "test:connections": "./run.sh connections",
     "screenshot": "./run.sh screenshot",
     "postinstall": "playwright install chromium"
   },
