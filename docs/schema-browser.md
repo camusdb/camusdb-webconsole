@@ -195,6 +195,13 @@ SQL in the tab, the tab becomes a plain query tab, without the edit actions. The
 find a row by the primary key values in the result, and other SQL can return rows of another table.
 To get the actions again, use *Edit/View Data* again.
 
+The rows belong to one database. When you make another database the session database, the rows stay on
+the screen, but they are read-only: a change would go to the table with the same name in the other
+database. The sort and the **WHERE** box also stop. A bar above the grid names the two databases, and
+its **Switch to** button goes back. If you run the query of the tab on the other database, the tab
+becomes a plain query tab with the rows of that database. The same rules apply between two
+[schema editions](#schema-editions) of one database.
+
 ### Change a cell
 
 Double-click a cell to change its value in the grid. You can also select the cell and press **Enter**

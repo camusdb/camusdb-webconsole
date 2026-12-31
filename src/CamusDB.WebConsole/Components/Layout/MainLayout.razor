@@ -1,5 +1,6 @@
 ﻿@inherits LayoutComponentBase
 @inject CamusSessionService Session
+@inject SavedConnectionsService Connections
 @inject ConsoleBranding Branding
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
@@ -23,6 +24,15 @@
            interpolate it into a Style/class attribute — BrandNameSanitizer is the ingest gate, not a
            licence to put the value into a CSS or JS context. *@
         <MudText Typo="Typo.subtitle1" Class="app-bar-title">@Branding.Name</MudText>
+        @if (Connections.Active is { } connection)
+        {
+            <MudTooltip Text="@($"Saved connection, {connection.Endpoint}")">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="db-chip connection-chip" Color="Color.Primary"
+                         Icon="@Icons.Material.Filled.Dns">
+                    @connection.Name
+                </MudChip>
+            </MudTooltip>
+        }
         @if (!string.IsNullOrEmpty(Session.Database))
         {
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="db-chip" Color="Color.Default">
@@ -73,6 +83,17 @@
                            aria-label="Toggle theme"
                            OnClick="ToggleThemeAsync" />
         </MudTooltip>
+        @* A locked console has one server, so there is nothing to choose from. *@
+        @if (!Session.EndpointLocked)
+        {
+            <MudButton Variant="Variant.Outlined"
+                       Size="Size.Small"
+                       Class="connections-btn"
+                       StartIcon="@Icons.Material.Filled.Dns"
+                       OnClick="OpenConnectionsAsync">
+                Connections
+            </MudButton>
+        }
         <MudButton Variant="Variant.Filled"
                    Size="Size.Small"
                    Class="configure-btn"
@@ -145,6 +166,7 @@
     protected override void OnInitialized()
     {
         Session.Changed += OnSessionChanged;
+        Connections.Changed += OnSessionChanged;
     }
 
     private void OnSessionChanged() => InvokeAsync(StateHasChanged);
@@ -159,6 +181,19 @@
         };
 
         IDialogReference dialog = await DialogService.ShowAsync<ConfigureDialog>("Configure connection", options);
+        await dialog.Result;
+    }
+
+    private async Task OpenConnectionsAsync()
+    {
+        var options = new DialogOptions
+        {
+            CloseOnEscapeKey = true,
+            MaxWidth = MaxWidth.Medium,
+            FullWidth = true,
+        };
+
+        IDialogReference dialog = await DialogService.ShowAsync<ConnectionsDialog>("Connections", options);
         await dialog.Result;
     }
 
@@ -190,5 +225,9 @@
         }
     }
 
-    public void Dispose() => Session.Changed -= OnSessionChanged;
+    public void Dispose()
+    {
+        Session.Changed -= OnSessionChanged;
+        Connections.Changed -= OnSessionChanged;
+    }
 }

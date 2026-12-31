@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 #
-# Starts a stand-in CamusDB and a console configured for vendor launch, runs both browser suites,
+# Starts a stand-in CamusDB and a console configured for vendor launch, runs the browser suites,
 # and tears everything down. Safe to run repeatedly; leaves nothing listening.
 #
 #   ./run.sh                 every suite
 #   ./run.sh circuit         just verify-circuit.js
 #   ./run.sh controls        just verify-controls.js
+#   ./run.sh connections     just verify-connections.js
 #   ./run.sh allowlist       just verify-allowlist.sh (starts its own consoles)
 #   ./run.sh screenshot      capture branded-console.png
 set -euo pipefail
@@ -86,6 +87,7 @@ status=0
 case "${1:-all}" in
     circuit)     node "$HERE/verify-circuit.js" || status=$? ;;
     controls)    node "$HERE/verify-controls.js" || status=$? ;;
+    connections) node "$HERE/verify-connections.js" || status=$? ;;
     allowlist)   "$HERE/verify-allowlist.sh" || status=$? ;;
     screenshot)  node "$HERE/screenshot.js" "$HERE/branded-console.png" || status=$? ;;
     all)
@@ -93,6 +95,8 @@ case "${1:-all}" in
         node "$HERE/verify-circuit.js" || status=$?
         echo; echo "########## controls ##########"
         node "$HERE/verify-controls.js" || status=$?
+        echo; echo "########## connections ##########"
+        node "$HERE/verify-connections.js" || status=$?
         # Last, and on its own port: it starts and kills consoles of its own, one per configuration.
         echo; echo "########## allowlist ##########"
         "$HERE/verify-allowlist.sh" || status=$?

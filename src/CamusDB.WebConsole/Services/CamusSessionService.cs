@@ -165,6 +165,13 @@ public sealed class CamusSessionService : IAsyncDisposable
     public string ConnectionDatabase => Edition is null ? Database : $"{Database}@{Edition}";
 
     /// <summary>
+    /// True when the statements of the session go to <paramref name="connectionDatabase"/>, an earlier
+    /// value of <see cref="ConnectionDatabase"/>.
+    /// </summary>
+    public bool IsOnDatabase(string connectionDatabase) =>
+        string.Equals(ConnectionDatabase, connectionDatabase, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Splits <c>database@edition</c> into its two parts. A text without <c>@</c> is a database name
     /// with no edition. The server refuses a malformed selector such as <c>shop@</c> or
     /// <c>shop@a@b</c> with <c>CADB0400</c>, so it is refused here too.
@@ -1137,6 +1144,48 @@ public sealed class CamusSessionService : IAsyncDisposable
                 + "User and password sign-in is disabled.");
         }
 
+        ConnectionTarget target = ParseTarget(endpoint, database, protocol, backupEndpoint);
+
+        if (EndpointLocked
+            && (!string.Equals(target.Endpoint, Endpoint, StringComparison.Ordinal)
+                || !string.Equals(target.Protocol, Protocol, StringComparison.Ordinal)
+                || !string.Equals(target.BackupEndpoint, BackupEndpoint, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                "The endpoint is locked by server configuration (CamusDB:LockEndpoint) and cannot be changed.");
+        }
+
+        BackupEndpoint = target.BackupEndpoint;
+        Endpoint = target.Endpoint;
+        Database = target.Database;
+        Edition = target.Edition;
+        Protocol = target.Protocol;
+        TimeoutSeconds = ClampTimeout(timeoutSeconds);
+        MaxRows = ClampMaxRows(maxRows);
+
+        // A supplied token wins over a user/password pair — the driver treats them as exclusive.
+        _accessToken = token;
+        User = token is null ? (user ?? "").Trim() : "";
+        _password = token is null && !string.IsNullOrEmpty(User) ? password ?? "" : null;
+
+        await ConnectAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The part of a connection that names a server and a database, after the checks of <see cref="ParseTarget"/>.</summary>
+    private readonly record struct ConnectionTarget(
+        string Endpoint, string Database, string? Edition, string Protocol, string BackupEndpoint);
+
+    /// <summary>
+    /// Runs the checks that <see cref="ConfigureAndConnectAsync"/> runs on these values, and opens
+    /// nothing. A saved connection goes through it before it is stored, so the list does not keep a
+    /// connection that this console would refuse.
+    /// </summary>
+    /// <exception cref="ArgumentException">A value is malformed, or an endpoint is not on the allowlist.</exception>
+    public void CheckTarget(string endpoint, string database, string protocol, string? backupEndpoint) =>
+        _ = ParseTarget(endpoint, database, protocol, backupEndpoint);
+
+    private ConnectionTarget ParseTarget(string endpoint, string database, string protocol, string? backupEndpoint)
+    {
         string newEndpoint = endpoint.Trim();
         string newProtocol = NormalizeProtocol(protocol);
         string newDatabase = database.Trim();
@@ -1198,29 +1247,7 @@ public sealed class CamusSessionService : IAsyncDisposable
             }
         }
 
-        if (EndpointLocked
-            && (!string.Equals(newEndpoint, Endpoint, StringComparison.Ordinal)
-                || !string.Equals(newProtocol, Protocol, StringComparison.Ordinal)
-                || !string.Equals(newBackupEndpoint, BackupEndpoint, StringComparison.Ordinal)))
-        {
-            throw new InvalidOperationException(
-                "The endpoint is locked by server configuration (CamusDB:LockEndpoint) and cannot be changed.");
-        }
-
-        BackupEndpoint = newBackupEndpoint;
-        Endpoint = newEndpoint;
-        Database = newDatabaseName;
-        Edition = newEdition;
-        Protocol = newProtocol;
-        TimeoutSeconds = ClampTimeout(timeoutSeconds);
-        MaxRows = ClampMaxRows(maxRows);
-
-        // A supplied token wins over a user/password pair — the driver treats them as exclusive.
-        _accessToken = token;
-        User = token is null ? (user ?? "").Trim() : "";
-        _password = token is null && !string.IsNullOrEmpty(User) ? password ?? "" : null;
-
-        await ConnectAsync(cancellationToken).ConfigureAwait(false);
+        return new ConnectionTarget(newEndpoint, newDatabaseName, newEdition, newProtocol, newBackupEndpoint);
     }
 
     /// <summary>

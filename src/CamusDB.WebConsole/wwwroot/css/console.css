@@ -487,6 +487,27 @@ html, body {
     color: var(--camus-green);
 }
 
+/* The rows of a tab are from another database than the one the console is on. */
+.database-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--camus-border);
+    background: color-mix(in srgb, var(--camus-warn) 12%, transparent);
+    color: var(--camus-text);
+    font-size: 0.8125rem;
+}
+
+.database-notice .mud-icon-root {
+    color: var(--camus-warn);
+}
+
+.database-notice .results-toolbar-btn {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
 /* The warning that the server sent with a statement that succeeded. */
 .status-warning {
     display: inline-flex;
@@ -841,6 +862,83 @@ html, body {
 }
 
 .history-empty {
+    padding: 24px;
+    text-align: center;
+    color: var(--camus-muted);
+}
+
+/* Saved connections */
+.connection-list {
+    max-height: 60vh;
+    overflow-y: auto;
+    border: 1px solid var(--camus-border);
+    border-radius: 4px;
+}
+
+.connection-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--camus-border);
+}
+
+.connection-item:last-child {
+    border-bottom: none;
+}
+
+.connection-item:hover {
+    background: rgba(var(--camus-overlay-rgb), 0.03);
+}
+
+.connection-item.active {
+    background: color-mix(in srgb, var(--camus-accent) 12%, transparent);
+    box-shadow: inset 3px 0 0 var(--camus-accent);
+}
+
+/* min-width: a long name or endpoint is cut, and the buttons keep their place. */
+.connection-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.connection-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.connection-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.connection-badge {
+    padding: 0 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--camus-accent) 15%, transparent);
+    color: var(--camus-accent);
+    font-size: 0.75rem;
+}
+
+.connection-meta,
+.connection-target {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--camus-muted);
+    font-family: var(--camus-mono);
+    font-size: 0.75rem;
+}
+
+.connection-connect {
+    flex-shrink: 0;
+    margin-right: 4px;
+}
+
+.connection-empty {
     padding: 24px;
     text-align: center;
     color: var(--camus-muted);
@@ -2561,7 +2659,8 @@ select.cell-editor option {
     text-align: center;
 }
 
-.admin-btn {
+.admin-btn,
+.connections-btn {
     border-color: var(--camus-border) !important;
     color: var(--camus-text) !important;
     margin-right: 8px;

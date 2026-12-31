@@ -24,7 +24,7 @@ A server started with `CAMUSDB_AUTH_ENABLED=true` requires a sign-in. See the se
   [circuit](../README.md#terms). They are not in the connection string, so a password with `;` is
   safe. One user's token never goes to another session.
 - **The console remembers only the user name.** It is in `localStorage`, to fill in the dialog. The
-  password is never stored.
+  password is never stored. This is also true for a [saved connection](connections.md).
 - **Sign out** with the identity chip in the app bar. The console revokes the token on the server and
   closes the connection. A token that you supplied is forgotten but not revoked, because the console
   does not own it.

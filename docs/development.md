@@ -7,16 +7,16 @@ To run the console from source, see [Install and run](install.md#from-source).
 ```
 src/CamusDB.WebConsole/
   Components/Console/   # Schema tree, editor, results grid, query plan steps and graph, dialogs (configure,
-                        # create table, add index, add foreign key, edit record, edit JSON, export, confirm,
-                        # query history)
+                        # connections, create table, add index, add foreign key, edit record, edit JSON,
+                        # export, confirm, query history)
   Components/Admin/     # Administration tabs: node stats, activity, engine stats, statement stats,
                         # index usage, variables, backups
   Components/Layout/    # Main shell + theme
   Services/             # Session, schema, query execution, query plan parser, graph layout and
-                        # findings, export, cell copy, preferences, SQL builder, script splitter,
-                        # query history, schema completion
+                        # findings, export, cell copy, preferences, saved connections, SQL builder,
+                        # script splitter, query history, schema completion
   Models/               # Query results, query plans, schema nodes, table data context, UI preferences,
-                        # query history entries
+                        # query history entries, saved connections
   Options/              # CamusDbOptions
   wwwroot/js/           # camus-sql.js (Monaco language), download.js, grid.js (cell selection, copy and
                         # cell edit of the results grid), json-editor.js (keys, focus and copy of the

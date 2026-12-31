@@ -62,5 +62,8 @@ The console stores this UI state in the browser's `localStorage` and restores it
 - The view for query plans (table, steps or graph)
 - All open SQL tabs, with their text
 - The [query history](sql-editor.md#query-history), under its own key
+- The [saved connections](connections.md), under their own key, with no password and no token
+
+In `sessionStorage`, which belongs to one browser tab, it keeps which saved connection the tab is on.
 
 The console never stores a password or a token in the browser.

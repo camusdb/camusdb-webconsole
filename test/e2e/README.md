@@ -19,7 +19,7 @@ handoff — so nothing that stops at the HTML can observe it happening at all.
 
 ```bash
 cd test/e2e
-./run.sh                # both suites
+./run.sh                # every suite
 ```
 
 First run installs `playwright` and downloads Chromium (~180 MB, into `~/Library/Caches/ms-playwright`
@@ -28,6 +28,7 @@ on macOS). The script starts everything it needs, runs the suites, and tears dow
 ```bash
 ./run.sh circuit        # verify-circuit.js only
 ./run.sh controls       # verify-controls.js only
+./run.sh connections    # verify-connections.js only
 ./run.sh allowlist      # verify-allowlist.sh only
 ./run.sh screenshot     # writes branded-console.png
 ```
@@ -68,6 +69,15 @@ wrong key to a correctly-configured console.
   paths — leg 1 needs the vendor key, the dialog needs only a browser — and it is checked here
   rather than in `verify-allowlist.sh` because the dialog lives in the circuit, so only a browser
   can reach it. An off-list host is refused; the listed one is still accepted.
+
+`verify-connections.js` — the [saved connections](../../docs/connections.md):
+
+- A connection is saved, edited and deleted, and a name is used once.
+- **No password reaches the browser's storage**, from the password field or inside the endpoint URL.
+- An endpoint that is not on the allowlist is refused when it is saved.
+- A reload keeps the browser tab on its saved connection, and a new browser tab starts on the
+  configured server. The stand-in server never gives a green connection, so these checks read the
+  endpoint in the footer. Run statements against real servers to check the rest.
 
 `verify-allowlist.sh` — the SSRF guard. A shell script rather than a third Playwright suite because
 the allowlist is *startup* configuration: each case needs its own console process, and no browser is

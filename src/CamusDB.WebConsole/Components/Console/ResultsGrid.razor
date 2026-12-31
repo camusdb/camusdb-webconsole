@@ -115,7 +115,7 @@ else
         @if (TableContext is not null)
         {
             <span class="results-table-badge"
-                  title="@(_canMutate ? "Double-click a cell, or select it and press Enter, to change its value." : "The table has no primary key, so its rows cannot change here.")">@TableContext.Table</span>
+                  title="@(_canMutate ? "Double-click a cell, or select it and press Enter, to change its value." : ReadOnlyReason)">@TableContext.Table</span>
         }
         @if (Result.Columns.Count > 0)
         {
@@ -301,14 +301,14 @@ else
                             {
                                 <td class="results-actions-col">
                                     <div class="results-row-actions">
-                                        <MudTooltip Text="@(_canMutate ? "Edit row" : "Primary key required")">
+                                        <MudTooltip Text="@(_canMutate ? "Edit row" : ReadOnlyHint)">
                                             <MudIconButton Icon="@Icons.Material.Filled.Edit"
                                                            Size="Size.Small"
                                                            Disabled="!_canMutate"
                                                            OnClick="() => EditRowAsync(row)"
                                                            aria-label="Edit row" />
                                         </MudTooltip>
-                                        <MudTooltip Text="@(_canMutate ? "Delete row" : "Primary key required")">
+                                        <MudTooltip Text="@(_canMutate ? "Delete row" : ReadOnlyHint)">
                                             <MudIconButton Icon="@Icons.Material.Filled.Delete"
                                                            Size="Size.Small"
                                                            Color="Color.Error"
@@ -378,7 +378,7 @@ else
             <button type="button" role="menuitem" class="danger" disabled="@(!_canMutate)" @onclick="() => DeleteMenuRowAsync()">Delete row</button>
             @if (!_canMutate)
             {
-                <div class="results-row-menu-hint">Primary key required</div>
+                <div class="results-row-menu-hint">@ReadOnlyHint</div>
             }
         }
     </div>
@@ -390,6 +390,14 @@ else
 
     [Parameter]
     public TableDataContext? TableContext { get; set; }
+
+    /// <summary>
+    /// True while the session is on another database than <see cref="TableDataContext.Database"/>. The
+    /// rows stay on the screen, and they cannot change: an UPDATE would go to a table of the other
+    /// database with the same name.
+    /// </summary>
+    [Parameter]
+    public bool OtherDatabase { get; set; }
 
     [Parameter]
     public EventCallback OnDataChanged { get; set; }
@@ -429,6 +437,12 @@ else
     private bool ShowRowActions => TableContext is not null;
     private bool _canMutate;
 
+    private string ReadOnlyHint => OtherDatabase ? "The console is on another database" : "Primary key required";
+
+    private string ReadOnlyReason => OtherDatabase && TableContext is not null
+        ? Queries.OtherDatabaseMessage(TableContext.Database)
+        : "The table has no primary key, so its rows cannot change here.";
+
     /// <summary>The view of a plan result: <c>table</c>, <c>steps</c> or <c>graph</c>. Null for a result that is not a plan.</summary>
     private string? PlanView => Result?.Plan is null ? null : Prefs.Current.EffectivePlanView;
 
@@ -460,7 +474,7 @@ else
     /// What a cell of a data tab can do: change in its own cell, open the JSON dialog, or nothing. The
     /// other values give the reason that the cell cannot change.
     /// </summary>
-    private enum CellEditKind { None, Editable, Json, NoPrimaryKey, PrimaryKey, Bytes }
+    private enum CellEditKind { None, Editable, Json, ReadOnly, PrimaryKey, Bytes }
 
     /// <summary>The value that the user changes in a cell, and the column it goes to.</summary>
     private sealed class CellEdit
@@ -567,7 +581,7 @@ else
 
     protected override void OnParametersSet()
     {
-        _canMutate = TableContext?.HasPrimaryKey == true;
+        _canMutate = TableContext?.HasPrimaryKey == true && !OtherDatabase;
 
         // The box shows the condition the query uses, until the user types a new one.
         if (!string.Equals(_lastServerFilter, ServerFilter, StringComparison.Ordinal))
@@ -1129,6 +1143,7 @@ else
 
         var parameters = new DialogParameters<EditRecordDialog>
         {
+            { x => x.Database, TableContext.Database },
             { x => x.Table, TableContext.Table },
             { x => x.Columns, TableContext.Columns },
             { x => x.ResultColumns, Result.Columns },
@@ -1182,7 +1197,7 @@ else
         try
         {
             string sql = SqlBuilder.BuildDelete(TableContext.Table, pk);
-            QueryResultModel result = await Queries.ExecuteAsync(sql);
+            QueryResultModel result = await Queries.ExecuteInAsync(TableContext.Database, sql);
             if (!result.Success)
             {
                 Snackbar.Add(result.ErrorMessage ?? "Delete failed.", Severity.Error);
@@ -1235,7 +1250,7 @@ else
             return CellEditKind.None;
 
         if (!_canMutate)
-            return CellEditKind.NoPrimaryKey;
+            return CellEditKind.ReadOnly;
 
         ColumnSchemaInfo? schema = _columnSchemas[column];
         if (schema is null)
@@ -1316,8 +1331,8 @@ else
                 await EditJsonAsync(cells, column);
                 return;
 
-            case CellEditKind.NoPrimaryKey:
-                Snackbar.Add("The table has no primary key, so its rows cannot change here.", Severity.Info);
+            case CellEditKind.ReadOnly:
+                Snackbar.Add(ReadOnlyReason, Severity.Info);
                 break;
 
             case CellEditKind.PrimaryKey:
@@ -1531,7 +1546,7 @@ else
         QueryResultModel result;
         try
         {
-            result = await Queries.ExecuteAsync(sql);
+            result = await Queries.ExecuteInAsync(TableContext.Database, sql);
         }
         catch (Exception ex)
         {

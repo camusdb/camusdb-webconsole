@@ -1,43 +1,57 @@
 @inject CamusSessionService Session
 @inject ISnackbar Snackbar
 @inject ConsolePreferencesService Prefs
+@inject SavedConnectionsService Connections
 
-<MudDialog>
+<MudDialog DefaultFocus="@(Mode == ConnectionFormMode.SignIn ? DefaultFocus.None : DefaultFocus.Element)">
     <TitleContent>
-        <MudText Typo="Typo.h6">Configure connection</MudText>
+        <MudText Typo="Typo.h6">@FormTitle</MudText>
     </TitleContent>
     <DialogContent>
         <MudStack Spacing="3" Class="mt-2">
-            @* A locked endpoint is not rendered at all, rather than rendered disabled. Disabled still
-               shows it, and a visitor who cannot change the address has no use for it — while on a
-               console reachable from the internet it describes the operator's internal network. The
-               value still travels to Connect through _endpoint, which the dialog read from the
-               session. *@
-            @if (!Session.EndpointLocked)
+            @if (Mode == ConnectionFormMode.Edit)
             {
-                <MudTextField @bind-Value="_endpoint"
-                              Label="Endpoint"
-                              Variant="Variant.Outlined"
-                              Immediate="true"
-                              HelperText="e.g. http://localhost:5095 (REST) or http://localhost:5096 (gRPC)" />
+                @NameField
             }
-            <MudTextField @bind-Value="_database"
-                          Label="Database"
-                          Variant="Variant.Outlined"
-                          Immediate="true"
-                          HelperText="A database name, or database@edition to use a schema edition (shop@v2)." />
-            @if (!Session.EndpointLocked)
+            @if (Mode == ConnectionFormMode.SignIn)
             {
-                <MudSelect T="string" @bind-Value="_protocol" Label="Protocol" Variant="Variant.Outlined">
-                    <MudSelectItem Value="@("rest")">REST</MudSelectItem>
-                    <MudSelectItem Value="@("grpc")">gRPC</MudSelectItem>
-                </MudSelect>
+                <MudText Typo="Typo.body2" Class="connection-target">
+                    @_endpoint@(string.IsNullOrEmpty(_database) ? "" : $" · {_database}")
+                </MudText>
             }
             else
             {
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                    The server and the protocol are fixed by this console's configuration.
-                </MudText>
+                @* A locked endpoint is not rendered at all, rather than rendered disabled. Disabled still
+                   shows it, and a visitor who cannot change the address has no use for it — while on a
+                   console reachable from the internet it describes the operator's internal network. The
+                   value still travels to Connect through _endpoint, which the dialog read from the
+                   session. *@
+                @if (!Session.EndpointLocked)
+                {
+                    <MudTextField @bind-Value="_endpoint"
+                                  Label="Endpoint"
+                                  Variant="Variant.Outlined"
+                                  Immediate="true"
+                                  HelperText="e.g. http://localhost:5095 (REST) or http://localhost:5096 (gRPC)" />
+                }
+                <MudTextField @bind-Value="_database"
+                              Label="Database"
+                              Variant="Variant.Outlined"
+                              Immediate="true"
+                              HelperText="A database name, or database@edition to use a schema edition (shop@v2)." />
+                @if (!Session.EndpointLocked)
+                {
+                    <MudSelect T="string" @bind-Value="_protocol" Label="Protocol" Variant="Variant.Outlined">
+                        <MudSelectItem Value="@("rest")">REST</MudSelectItem>
+                        <MudSelectItem Value="@("grpc")">gRPC</MudSelectItem>
+                    </MudSelect>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                        The server and the protocol are fixed by this console's configuration.
+                    </MudText>
+                }
             }
 
             <MudDivider Class="mt-1" />
@@ -84,7 +98,8 @@
                                           Immediate="true"
                                           autocomplete="username"
                                           HelperText="Empty connects without authentication." />
-                            <MudTextField @bind-Value="_password"
+                            <MudTextField @ref="_passwordField"
+                                          @bind-Value="_password"
                                           Label="Password"
                                           Variant="Variant.Outlined"
                                           Immediate="true"
@@ -104,27 +119,40 @@
                 </MudTabs>
             }
 
-            @if (!Session.EndpointLocked)
+            @if (Mode != ConnectionFormMode.SignIn)
             {
+                @if (!Session.EndpointLocked)
+                {
+                    <MudDivider Class="mt-1" />
+                    <MudTextField @bind-Value="_backupEndpoint"
+                                  Label="Backup endpoint (optional)"
+                                  Variant="Variant.Outlined"
+                                  Immediate="true"
+                                  HelperText="Defaults to the endpoint above. Set it for a gRPC connection (the backup API is REST-only) or to pin a multi-node pool at the coordinator." />
+                }
                 <MudDivider Class="mt-1" />
-                <MudTextField @bind-Value="_backupEndpoint"
-                              Label="Backup endpoint (optional)"
-                              Variant="Variant.Outlined"
-                              Immediate="true"
-                              HelperText="Defaults to the endpoint above. Set it for a gRPC connection (the backup API is REST-only) or to pin a multi-node pool at the coordinator." />
-            }
-            <MudDivider Class="mt-1" />
 
-            <MudNumericField @bind-Value="_timeoutSeconds"
-                             Label="Timeout (seconds)"
-                             Variant="Variant.Outlined"
-                             Min="1"
-                             Max="600" />
-            <MudNumericField @bind-Value="_maxRows"
-                             Label="Max result rows"
-                             Variant="Variant.Outlined"
-                             Min="1"
-                             Max="100000" />
+                <MudNumericField @bind-Value="_timeoutSeconds"
+                                 Label="Timeout (seconds)"
+                                 Variant="Variant.Outlined"
+                                 Min="1"
+                                 Max="600" />
+                <MudNumericField @bind-Value="_maxRows"
+                                 Label="Max result rows"
+                                 Variant="Variant.Outlined"
+                                 Min="1"
+                                 Max="100000" />
+            }
+            @* A locked console has one server, and its address must not reach the browser: a saved
+               connection would hold it. *@
+            @if (Mode == ConnectionFormMode.Configure && !Session.EndpointLocked)
+            {
+                <MudCheckBox @bind-Value="_save" Color="Color.Primary" Dense="true" Label="Save this connection" Class="save-connection" />
+                @if (_save)
+                {
+                    @NameField
+                }
+            }
             @if (Session.InTransaction)
             {
                 @* Connect opens a new connection, and a new connection cannot finish the transaction
@@ -141,12 +169,16 @@
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="Cancel" Disabled="_busy">Cancel</MudButton>
+        @if (Mode == ConnectionFormMode.Edit)
+        {
+            <MudButton Variant="Variant.Outlined" OnClick="SaveAsync" Disabled="_busy" Class="save-btn">Save</MudButton>
+        }
         <MudButton Color="Color.Primary"
                    Variant="Variant.Filled"
                    OnClick="ConnectAsync"
                    Disabled="_busy"
                    Class="run-btn">
-            @(_busy ? "Connecting…" : "Connect")
+            @(_busy ? "Connecting…" : Mode == ConnectionFormMode.Edit ? "Save and connect" : "Connect")
         </MudButton>
     </DialogActions>
 </MudDialog>
@@ -158,6 +190,22 @@
     [CascadingParameter]
     private IMudDialogInstance MudDialog { get; set; } = null!;
 
+    [Parameter]
+    public ConnectionFormMode Mode { get; set; } = ConnectionFormMode.Configure;
+
+    /// <summary>
+    /// The saved connection whose values the form starts with. Null starts from the connection of the
+    /// session, or from an empty form in <see cref="ConnectionFormMode.Edit"/>.
+    /// </summary>
+    [Parameter]
+    public SavedConnection? Connection { get; set; }
+
+    private string _name = "";
+    private bool _save;
+
+    // Fixed for the life of the dialog: a second click after a failed connect updates the connection
+    // that the first click saved.
+    private string _id = "";
     private string _endpoint = "";
     private string _database = "";
     private string _protocol = "rest";
@@ -167,10 +215,26 @@
     private string _backupEndpoint = "";
     private int _authMode = UserPasswordTab;
     private bool _showPassword;
+    private MudTextField<string>? _passwordField;
+    private bool _passwordFocused;
     private int _timeoutSeconds = 30;
     private int _maxRows = 1000;
     private string? _error;
     private bool _busy;
+
+    private string FormTitle => Mode switch
+    {
+        ConnectionFormMode.SignIn => $"Connect to {Connection?.Name}",
+        ConnectionFormMode.Edit => Connection is null ? "New connection" : "Edit connection",
+        _ => "Configure connection",
+    };
+
+    private RenderFragment NameField => @<MudTextField @bind-Value="_name"
+                                                       Label="Connection name"
+                                                       Variant="Variant.Outlined"
+                                                       Immediate="true"
+                                                       MaxLength="SavedConnectionsService.MaxNameLength"
+                                                       HelperText="Saved in this browser, without the password and the token. The console asks for them when you connect." />;
 
     /// <summary>
     /// The access token field, defined once and rendered by both branches of the authentication
@@ -185,6 +249,28 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _id = Connection?.Id ?? Guid.NewGuid().ToString("N");
+
+        if (Connection is not null)
+        {
+            _name = Connection.Name;
+            _endpoint = Connection.Endpoint;
+            _database = Connection.Database;
+            _protocol = Connection.Protocol;
+            _timeoutSeconds = Connection.TimeoutSeconds;
+            _maxRows = Connection.MaxRows;
+            _backupEndpoint = Connection.BackupEndpoint ?? "";
+            _user = Session.RequiresAccessToken ? "" : Connection.User ?? "";
+            _authMode = Connection.UsesToken || Session.RequiresAccessToken ? AccessTokenTab : UserPasswordTab;
+            return;
+        }
+
+        if (Mode == ConnectionFormMode.Edit)
+        {
+            _authMode = Session.RequiresAccessToken ? AccessTokenTab : UserPasswordTab;
+            return;
+        }
+
         _endpoint = Session.Endpoint;
         _database = Session.ConnectionDatabase;
         _protocol = Session.Protocol;
@@ -210,6 +296,19 @@
         }
     }
 
+    /// <summary>
+    /// The sign-in form of a saved connection has its user already, so the cursor goes to the password.
+    /// The tab strip renders its panel after the dialog, so the field can be missing in the first render.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Mode != ConnectionFormMode.SignIn || _passwordFocused || _passwordField is null || _user.Length == 0)
+            return;
+
+        _passwordFocused = true;
+        await _passwordField.FocusAsync();
+    }
+
     private void TogglePasswordVisibility() => _showPassword = !_showPassword;
 
     /// <summary>The driver treats a token and a user/password pair as exclusive, so switching clears the other.</summary>
@@ -225,6 +324,48 @@
 
     private void Cancel() => MudDialog.Cancel();
 
+    /// <summary>The values of the form, without the password and the token.</summary>
+    private SavedConnection ToSavedConnection()
+    {
+        // On a console that takes tokens only, the token field is always on the screen, so an empty one
+        // says that the connection does not sign in.
+        bool usesToken = _authMode == AccessTokenTab
+            && (!Session.RequiresAccessToken || !string.IsNullOrWhiteSpace(_accessToken) || Connection?.UsesToken == true);
+        string user = _user.Trim();
+
+        return new SavedConnection
+        {
+            Id = _id,
+            Name = _name,
+            Endpoint = _endpoint.Trim(),
+            Database = _database.Trim(),
+            Protocol = _protocol,
+            User = _authMode == AccessTokenTab || user.Length == 0 ? null : user,
+            UsesToken = usesToken,
+            BackupEndpoint = string.IsNullOrWhiteSpace(_backupEndpoint) ? null : _backupEndpoint.Trim(),
+            TimeoutSeconds = _timeoutSeconds,
+            MaxRows = _maxRows,
+        };
+    }
+
+    /// <summary>Saves the connection and leaves the session as it is.</summary>
+    private async Task SaveAsync()
+    {
+        _error = null;
+        try
+        {
+            SavedConnection connection = ToSavedConnection();
+            await Connections.SaveAsync(connection);
+            Snackbar.Add($"Connection '{connection.Name}' saved.", Severity.Success);
+            MudDialog.Close(DialogResult.Ok(false));
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    /// <summary>The dialog result is true when the session connected, and false when the form only saved.</summary>
     private async Task ConnectAsync()
     {
         _busy = true;
@@ -233,16 +374,30 @@
         {
             bool useToken = _authMode == AccessTokenTab;
 
-            await Session.ConfigureAndConnectAsync(
-                _endpoint,
-                _database,
-                _protocol,
-                _timeoutSeconds,
-                _maxRows,
-                user: useToken ? null : _user,
-                password: useToken ? null : _password,
-                accessToken: useToken ? _accessToken : null,
-                backupEndpoint: _backupEndpoint);
+            SavedConnection? saved = Mode == ConnectionFormMode.SignIn ? Connection : null;
+            if (Mode == ConnectionFormMode.Edit || _save)
+            {
+                saved = ToSavedConnection();
+                await Connections.SaveAsync(saved);
+            }
+
+            try
+            {
+                await Session.ConfigureAndConnectAsync(
+                    _endpoint,
+                    _database,
+                    _protocol,
+                    _timeoutSeconds,
+                    _maxRows,
+                    user: useToken ? null : _user,
+                    password: useToken ? null : _password,
+                    accessToken: useToken ? _accessToken : null,
+                    backupEndpoint: _backupEndpoint);
+            }
+            finally
+            {
+                await Connections.TrackAsync(saved);
+            }
 
             await Prefs.SetDatabaseAsync(Session.Database);
             await Prefs.SetUserAsync(Session.User);
